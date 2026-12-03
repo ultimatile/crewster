@@ -570,6 +570,7 @@ class TestJobManagerTemplate:
         assert "module load jobonly" in script
         assert "module load shared" in script
         assert "execonly" not in script
+        assert script.index("module load jobonly") < script.index("module load shared")
 
     def test_legacy_submit_job_skips_exec_scoped_setup(self, mock_ssh_manager):
         manager = JobManager(ssh_manager=mock_ssh_manager, config=self._scoped_config())
@@ -581,6 +582,7 @@ class TestJobManagerTemplate:
         assert "module load jobonly" in script
         assert "module load shared" in script
         assert "execonly" not in script
+        assert script.index("module load jobonly") < script.index("module load shared")
 
     def test_render_job_script_default_cwd(self, mock_ssh_manager, sample_config):
         """Default cwd_relative=Path('.') uses workdir as job working directory"""
