@@ -173,7 +173,7 @@ class JobManager:
             else self.config.slurm.options
         )
         directives = self._build_directives(options, run.run_id)
-        setup_commands = self.config.env.get_setup_commands()
+        setup_commands = self.config.env.get_setup_commands("job")
         prefix = self.scheduler.directive_prefix().split()[0]
         user_directives, body = _extract_prologue_directives(run.cmd, prefix)
         return template.render(
@@ -228,7 +228,7 @@ class JobManager:
         )
         directives = self._build_directives(options, "job")
 
-        setup_commands = self.config.env.get_setup_commands()
+        setup_commands = self.config.env.get_setup_commands("job")
         prefix = self.scheduler.directive_prefix().split()[0]
         user_directives, body = _extract_prologue_directives(cmd, prefix)
         script = template.render(

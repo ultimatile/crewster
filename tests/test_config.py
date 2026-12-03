@@ -77,7 +77,7 @@ class TestEnvConfig:
 
     def test_module_and_spack_render_load_commands(self):
         config = EnvConfig(setup=[{"module": "gcc/12.2.0"}, {"spack": "cuda@12"}])
-        assert config.get_setup_commands() == [
+        assert config.get_setup_commands("job") == [
             "module load gcc/12.2.0",
             "spack load cuda@12",
         ]
@@ -93,7 +93,7 @@ class TestEnvConfig:
                 {"module": "gcc/12.2.0"},
             ]
         )
-        assert config.get_setup_commands() == [
+        assert config.get_setup_commands("job") == [
             'export SPACK_ROOT="/opt/spack"',
             "source /opt/spack/share/spack/setup-env.sh",
             "spack load boost@1.86.0",
@@ -107,34 +107,34 @@ class TestEnvConfig:
         config = EnvConfig(
             setup=[{"spack": "boost@1.86.0 ~mpi arch=linux-rhel8-a64fx"}]
         )
-        assert config.get_setup_commands() == [
+        assert config.get_setup_commands("job") == [
             "spack load 'boost@1.86.0 ~mpi arch=linux-rhel8-a64fx'"
         ]
 
     def test_module_spec_allows_spaces(self):
         config = EnvConfig(setup=[{"module": "gcc 12.2.0"}])
-        assert config.get_setup_commands() == ["module load 'gcc 12.2.0'"]
+        assert config.get_setup_commands("job") == ["module load 'gcc 12.2.0'"]
 
     def test_spack_still_rejects_dangerous_metacharacters(self):
         # The space relaxation must not relax the genuinely dangerous chars.
         config = EnvConfig(setup=[{"spack": "boost; rm -rf ~"}])
         with pytest.raises(ValueError, match="Shell special characters"):
-            config.get_setup_commands()
+            config.get_setup_commands("job")
 
     def test_generic_command_is_safe_escape_hatch(self):
         config = EnvConfig(setup=[{"ulimit": ["-s", "unlimited"]}])
-        assert config.get_setup_commands() == ["ulimit -s unlimited"]
+        assert config.get_setup_commands("job") == ["ulimit -s unlimited"]
 
     def test_generic_command_no_args(self):
         config = EnvConfig(setup=[{"nvidia-smi": []}])
-        assert config.get_setup_commands() == ["nvidia-smi"]
+        assert config.get_setup_commands("job") == ["nvidia-smi"]
 
     @pytest.mark.parametrize("cmd", ["module", "spack"])
     def test_module_spack_empty_list_requires_spec(self, cmd):
         # An empty list would emit a bare `load` that errors remotely.
         config = EnvConfig(setup=[{cmd: []}])
         with pytest.raises(ValueError, match="requires a spec"):
-            config.get_setup_commands()
+            config.get_setup_commands("job")
 
     @pytest.mark.parametrize("cmd", ["module", "spack"])
     @pytest.mark.parametrize("spec", ["", ["", "boost@1.86.0"]])
@@ -143,26 +143,26 @@ class TestEnvConfig:
         # render a partial command.
         config = EnvConfig(setup=[{cmd: spec}])
         with pytest.raises(ValueError, match="empty argument"):
-            config.get_setup_commands()
+            config.get_setup_commands("job")
 
     def test_generic_command_requires_list_not_string(self):
         # A bare string is the single-spec form for module / spack only; a
         # generic command must pass an explicit argument list.
         config = EnvConfig(setup=[{"source": "/path/setup-env.sh"}])
         with pytest.raises(ValueError, match="requires a list of arguments"):
-            config.get_setup_commands()
+            config.get_setup_commands("job")
 
     def test_generic_command_rejects_empty_token(self):
         config = EnvConfig(setup=[{"ulimit": ["-s", ""]}])
         with pytest.raises(ValueError, match="empty argument"):
-            config.get_setup_commands()
+            config.get_setup_commands("job")
 
     def test_generic_command_rejects_metacharacters(self):
         # The escape hatch quotes each token, but still bans control operators
         # so a shell metacharacter can never originate from config.
         config = EnvConfig(setup=[{"ulimit": ["-s; rm -rf ~"]}])
         with pytest.raises(ValueError, match="Shell special characters"):
-            config.get_setup_commands()
+            config.get_setup_commands("job")
 
     # --- export item ---------------------------------------------------------
 
@@ -172,7 +172,7 @@ class TestEnvConfig:
                 {"export": {"OMP_NUM_THREADS": "${SLURM_CPUS_PER_TASK}", "FOO": "bar"}}
             ]
         )
-        cmds = config.get_setup_commands()
+        cmds = config.get_setup_commands("job")
         assert 'export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK}"' in cmds
         assert 'export FOO="bar"' in cmds
 
@@ -182,43 +182,43 @@ class TestEnvConfig:
         config = EnvConfig(
             setup=[{"export": {"HOME_REF": "$HOME", "NESTED": "/scratch/${USER}/out"}}]
         )
-        cmds = config.get_setup_commands()
+        cmds = config.get_setup_commands("job")
         assert 'export HOME_REF="$HOME"' in cmds
         assert 'export NESTED="/scratch/${USER}/out"' in cmds
 
     def test_export_rejects_command_substitution_dollar(self):
         config = EnvConfig(setup=[{"export": {"FOO": "$(rm -rf /)"}}])
         with pytest.raises(ValueError, match="Unsafe characters"):
-            config.get_setup_commands()
+            config.get_setup_commands("job")
 
     def test_export_rejects_command_substitution_backtick(self):
         config = EnvConfig(setup=[{"export": {"FOO": "`rm -rf /`"}}])
         with pytest.raises(ValueError, match="Unsafe characters"):
-            config.get_setup_commands()
+            config.get_setup_commands("job")
 
     def test_export_rejects_double_quote_breakout(self):
         # The value is rendered inside `export KEY="<value>"`; a literal `"`
         # closes the quote and turns the rest into commands.
         config = EnvConfig(setup=[{"export": {"FOO": 'x"; touch /tmp/pwned; echo "'}}])
         with pytest.raises(ValueError, match="Unsafe characters"):
-            config.get_setup_commands()
+            config.get_setup_commands("job")
 
     def test_export_rejects_prompt_expansion(self):
         # `${VAR@P}` re-evaluates its value as a prompt string, performing
         # command substitution assembled from otherwise-allowed values.
         config = EnvConfig(setup=[{"export": {"FOO": "${BAR@P}"}}])
         with pytest.raises(ValueError, match="Unsafe characters"):
-            config.get_setup_commands()
+            config.get_setup_commands("job")
 
     def test_export_rejects_newline(self):
         config = EnvConfig(setup=[{"export": {"FOO": "a\nb"}}])
         with pytest.raises(ValueError, match="Unsafe characters"):
-            config.get_setup_commands()
+            config.get_setup_commands("job")
 
     def test_export_rejects_nul(self):
         config = EnvConfig(setup=[{"export": {"FOO": "a\x00b"}}])
         with pytest.raises(ValueError, match="Unsafe characters"):
-            config.get_setup_commands()
+            config.get_setup_commands("job")
 
     @pytest.mark.parametrize("key", ["FOO;BAR", "123FOO", "FOO-BAR", "FOO BAR", ""])
     def test_export_rejects_invalid_key(self, key):
@@ -226,7 +226,7 @@ class TestEnvConfig:
         # `export` the remote shell rejects, so reject it at config time.
         config = EnvConfig(setup=[{"export": {key: "value"}}])
         with pytest.raises(ValueError, match="Invalid environment variable name"):
-            config.get_setup_commands()
+            config.get_setup_commands("job")
 
     # --- clean-break rejections ---------------------------------------------
 
@@ -244,17 +244,188 @@ class TestEnvConfig:
     def test_multi_key_item_rejected(self):
         config = EnvConfig(setup=[{"module": "gcc", "spack": "cuda"}])
         with pytest.raises(ValueError, match="exactly one command key"):
-            config.get_setup_commands()
+            config.get_setup_commands("job")
 
     def test_table_value_rejected_for_non_export(self):
         config = EnvConfig(setup=[{"module": {"foo": "bar"}}])
         with pytest.raises(ValueError, match="only allowed for 'export'"):
-            config.get_setup_commands()
+            config.get_setup_commands("job")
 
     def test_export_requires_table_value(self):
         config = EnvConfig(setup=[{"export": ["FOO=bar"]}])
         with pytest.raises(ValueError, match="requires a table"):
-            config.get_setup_commands()
+            config.get_setup_commands("job")
+
+
+class TestSetupScope:
+    """The optional ``on`` key selects where a setup item renders."""
+
+    @pytest.mark.parametrize(
+        ("on", "target", "rendered"),
+        [
+            (None, "exec", True),
+            (None, "job", True),
+            ("both", "exec", True),
+            ("both", "job", True),
+            ("exec", "exec", True),
+            ("exec", "job", False),
+            ("job", "exec", False),
+            ("job", "job", True),
+        ],
+    )
+    def test_scope_matrix(self, on, target, rendered):
+        item = {"module": "gcc/14"}
+        if on is not None:
+            item["on"] = on
+        cmds = EnvConfig(setup=[item]).get_setup_commands(target)
+        assert cmds == (["module load gcc/14"] if rendered else [])
+
+    def test_on_key_position_does_not_matter(self):
+        config = EnvConfig(setup=[{"on": "job", "module": "gcc/14"}])
+        assert config.get_setup_commands("job") == ["module load gcc/14"]
+        assert config.get_setup_commands("exec") == []
+
+    def test_mixed_scopes_keep_list_order_per_target(self):
+        config = EnvConfig(
+            setup=[
+                {"module": "a", "on": "job"},
+                {"module": "b", "on": "exec"},
+                {"module": "c"},
+                {"module": "d", "on": "job"},
+                {"module": "e", "on": "both"},
+            ]
+        )
+        assert config.get_setup_commands("job") == [
+            "module load a",
+            "module load c",
+            "module load d",
+            "module load e",
+        ]
+        assert config.get_setup_commands("exec") == [
+            "module load b",
+            "module load c",
+            "module load e",
+        ]
+
+    def test_without_on_both_targets_render_the_same(self):
+        setup = [
+            {"module": "gcc/14"},
+            {"source": ["/opt/env.sh"]},
+            {"export": {"A": "/x", "B": "${A}/lib:${B}"}},
+        ]
+        expected = [
+            "module load gcc/14",
+            "source /opt/env.sh",
+            'export A="/x"',
+            'export B="${A}/lib:${B}"',
+        ]
+        config = EnvConfig(setup=setup)
+        assert config.get_setup_commands("exec") == expected
+        assert config.get_setup_commands("job") == expected
+
+    @pytest.mark.parametrize("on", ["jobs", "", "Job", ["job"], {"a": "b"}])
+    @pytest.mark.parametrize("target", ["exec", "job"])
+    def test_invalid_on_rejected(self, on, target):
+        config = EnvConfig(setup=[{"module": "gcc/14", "on": on}])
+        with pytest.raises(ValueError, match="'job', 'exec', 'both'"):
+            config.get_setup_commands(target)
+
+    def test_on_reserved_as_command_name(self):
+        config = EnvConfig(setup=[{"on": ["x"]}])
+        with pytest.raises(ValueError, match="'job', 'exec', 'both'"):
+            config.get_setup_commands("job")
+
+    @pytest.mark.parametrize(
+        "item",
+        [{"on": "job"}, {"module": "a", "spack": "b", "on": "job"}],
+    )
+    @pytest.mark.parametrize("target", ["exec", "job"])
+    def test_command_key_count_excludes_on(self, item, target):
+        config = EnvConfig(setup=[item])
+        with pytest.raises(ValueError, match="exactly one command key besides 'on'"):
+            config.get_setup_commands(target)
+
+    @pytest.mark.parametrize(("on", "target"), [("job", "exec"), ("exec", "job")])
+    def test_item_is_validated_where_it_does_not_render(self, on, target):
+        config = EnvConfig(setup=[{"export": {"1BAD": "x"}, "on": on}])
+        with pytest.raises(ValueError, match="Invalid environment variable name"):
+            config.get_setup_commands(target)
+
+
+class TestCrossScopeExportRefs:
+    """An export may not read a variable exported only for the other target."""
+
+    @pytest.mark.parametrize("producer_on", ["job", "exec"])
+    @pytest.mark.parametrize("ref", ["${A}", "$A"])
+    @pytest.mark.parametrize("target", ["exec", "job"])
+    def test_reference_to_other_target_export_rejected(self, producer_on, ref, target):
+        config = EnvConfig(
+            setup=[
+                {"export": {"A": "/x"}, "on": producer_on},
+                {"export": {"B": f"{ref}/lib"}},
+            ]
+        )
+        other = "exec" if producer_on == "job" else "job"
+        with pytest.raises(ValueError) as excinfo:
+            config.get_setup_commands(target)
+        message = str(excinfo.value)
+        assert f"runs for '{other}'" in message
+        assert "${A}" in message
+        assert "'on': '" + producer_on + "'" in message
+        assert "export A for both" in message
+
+    def test_assignment_after_reference_within_table_rejected(self):
+        config = EnvConfig(
+            setup=[
+                {"export": {"A": "/x"}, "on": "job"},
+                {"export": {"B": "${A}", "A": "/shared"}},
+            ]
+        )
+        with pytest.raises(ValueError, match=r"\$\{A\}"):
+            config.get_setup_commands("job")
+
+    @pytest.mark.parametrize(
+        "setup",
+        [
+            pytest.param(
+                [
+                    {"export": {"P": "/a:${P}"}, "on": "job"},
+                    {"export": {"P": "/b:${P}"}},
+                ],
+                id="self-reference",
+            ),
+            pytest.param(
+                [{"export": {"A": "/x"}}, {"export": {"B": "${A}"}, "on": "job"}],
+                id="producer-in-both-scopes",
+            ),
+            pytest.param(
+                [
+                    {"export": {"A": "/j"}, "on": "job"},
+                    {"export": {"A": "/e"}, "on": "exec"},
+                    {"export": {"B": "${A}"}},
+                ],
+                id="each-target-sets-it",
+            ),
+            pytest.param(
+                [
+                    {"export": {"A": "/x"}, "on": "job"},
+                    {"export": {"A": "/shared", "B": "${A}"}},
+                ],
+                id="in-table-assignment-first",
+            ),
+            pytest.param(
+                [{"export": {"B": "${A}"}}, {"export": {"A": "/x"}, "on": "job"}],
+                id="later-out-of-scope-assignment",
+            ),
+            pytest.param(
+                [{"export": {"B": "${USER}"}, "on": "job"}],
+                id="never-exported",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("target", ["exec", "job"])
+    def test_accepted(self, setup, target):
+        EnvConfig(setup=setup).get_setup_commands(target)
 
 
 class TestSlurmConfig:

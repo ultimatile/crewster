@@ -10,12 +10,28 @@ from typing import Literal
 import tomli_w
 from pydantic import BaseModel, ConfigDict, field_validator
 
-# A setup item is a single-key table ``{command: args}``. ``args`` is a string
-# or list of arguments, except for ``export`` whose args is a ``{KEY: value}``
-# table. Bare strings are intentionally excluded: a raw, unvalidated command is
-# arbitrary code execution, so arbitrary shell logic must go through a remote
-# script invoked via ``{source = ["script.sh"]}`` instead.
-SetupItem = dict[str, str | list[str] | dict[str, str]]
+# A setup item is a table with one command key ``{command: args}`` plus an
+# optional ``on`` key naming where the item runs (see ``_SETUP_SCOPES``).
+# ``args`` is a string or list of arguments, except for ``export`` whose args is
+# a ``{KEY: value}`` table. Bare strings are intentionally excluded: a raw,
+# unvalidated command is arbitrary code execution, so arbitrary shell logic must
+# go through a remote script invoked via ``{source = ["script.sh"]}`` instead.
+SetupArgs = str | list[str] | dict[str, str]
+SetupItem = dict[str, SetupArgs]
+
+# Where a setup list is rendered: ``exec`` is the login-node script built by
+# ``crewster exec``, ``job`` is the scheduler job script built by
+# ``crewster submit``.
+SetupTarget = Literal["exec", "job"]
+
+# The reserved ``on`` key of a setup item, mapped to the targets it renders for.
+# An item without ``on`` renders for both.
+_SCOPE_KEY = "on"
+_SETUP_SCOPES: dict[str, frozenset[str]] = {
+    "both": frozenset({"exec", "job"}),
+    "exec": frozenset({"exec"}),
+    "job": frozenset({"job"}),
+}
 
 SHELL_SPECIAL = set(";|&`$<>\\'\"\n ")
 
@@ -48,7 +64,9 @@ def _validate_arg(arg: str, *, allow_space: bool = False) -> None:
 # conservatively: a leftover ``$`` may begin a dangerous ``$``-form, and a
 # bare literal ``$`` — inert but unneeded here — is not worth distinguishing),
 # backtick, ``"``, backslash, newline, or NUL.
-_SAFE_VAR_REF = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*")
+_SAFE_VAR_REF = re.compile(
+    r"\$\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)\}|\$(?P<bare>[A-Za-z_][A-Za-z0-9_]*)"
+)
 _DQ_FORBIDDEN = set('$`"\\\n\x00')
 
 
@@ -84,14 +102,14 @@ def _validate_export_key(key: str) -> None:
         raise ValueError(f"Invalid environment variable name: {key!r}")
 
 
-def build_setup_commands(setup: list[SetupItem]) -> list[str]:
-    """Build shell commands from an ordered list of setup items.
+def _render_setup_item(cmd: str, args: SetupArgs) -> list[str]:
+    """Validate one setup command and render it to shell lines.
 
-    Each item is a single-key table ``{command: args}`` rendered in list order,
-    so the config author controls execution order directly. Item kinds:
+    Item kinds:
 
-    - ``{export = {KEY = "val"}}`` → ``export KEY="val"`` (rendered in a
-      double-quoted context and validated with ``_validate_export_value``).
+    - ``{export = {KEY = "val"}}`` → one ``export KEY="val"`` line per entry
+      (rendered in a double-quoted context and validated with
+      ``_validate_export_value``).
     - ``{module = ...}`` / ``{spack = ...}`` → ``module load`` / ``spack load``.
     - ``{<cmd> = [args...]}`` → ``<cmd> <args...>`` — the safe escape hatch.
       Every token is metacharacter-validated and ``shlex.quote``d, so no shell
@@ -100,59 +118,131 @@ def build_setup_commands(setup: list[SetupItem]) -> list[str]:
     A table value is accepted only for ``export``; for any other command it is a
     configuration error rather than a silently mishandled item.
     """
-    cmds = []
+    _validate_arg(cmd)
+    if cmd == "export":
+        if not isinstance(args, dict):
+            raise ValueError(
+                f"'export' requires a table of KEY = value pairs: {args!r}"
+            )
+        lines = []
+        for key, value in args.items():
+            _validate_export_key(key)
+            _validate_export_value(value)
+            lines.append(f'export {key}="{value}"')
+        return lines
+    if isinstance(args, dict):
+        raise ValueError(
+            f"A table value is only allowed for 'export', not {cmd!r}: {args!r}"
+        )
+    allow_space = cmd in {"module", "spack"}
+    # A bare string is the single-spec form for module / spack only; a
+    # generic command takes an explicit argument list so token boundaries
+    # are unambiguous (``"-s unlimited"`` would otherwise be one arg).
+    if isinstance(args, str):
+        if not allow_space:
+            raise ValueError(
+                f"{cmd!r} requires a list of arguments, not a string: {args!r}"
+            )
+        args_list = [args]
+    else:
+        args_list = args
+    # Reject empty tokens rather than silently dropping them, so a typo like
+    # ``["", "boost"]`` fails loudly instead of rendering a partial command.
+    if any(not a for a in args_list):
+        raise ValueError(f"{cmd!r} has an empty argument: {args!r}")
+    for a in args_list:
+        _validate_arg(a, allow_space=allow_space)
+    if cmd in {"module", "spack"}:
+        # ``module load`` / ``spack load`` need an operand; an empty spec
+        # would emit a bare ``load`` that errors on the remote, so reject it
+        # rather than ship a malformed command.
+        if not args_list:
+            raise ValueError(f"{cmd!r} requires a spec: {args!r}")
+        quoted_args = " ".join(shlex.quote(a) for a in args_list)
+        return [f"{cmd} load {quoted_args}"]
+    parts = [shlex.quote(cmd)] + [shlex.quote(a) for a in args_list]
+    return [" ".join(parts)]
+
+
+def _check_cross_scope_export_refs(
+    parsed: list[tuple[SetupItem, frozenset[str], str, SetupArgs]],
+) -> None:
+    """Reject an export that reads a variable exported only for the other target.
+
+    For each target, walk the ``export`` entries in the order they are emitted
+    (items in list order, entries of one table in table order). An entry that
+    renders for the target and references ``$X`` / ``${X}`` raises when ``X``
+    was exported earlier only by entries that do not render for the target: on
+    that target the reference would expand to whatever the node holds for
+    ``X``, or to empty, with no error. A self-reference (``P = "/b:${P}"``) is
+    exempt, since it extends each target's own value. Both targets are checked
+    on every call, so whether a config raises does not depend on which target
+    is being rendered.
+    """
+    for target in ("exec", "job"):
+        exported_here: set[str] = set()
+        exported_elsewhere: dict[str, SetupItem] = {}
+        for item, targets, cmd, args in parsed:
+            if cmd != "export":
+                continue
+            # _render_setup_item has already rejected a non-table export.
+            assert isinstance(args, dict)
+            renders_here = target in targets
+            for key, value in args.items():
+                if not renders_here:
+                    exported_elsewhere[key] = item
+                    continue
+                for match in _SAFE_VAR_REF.finditer(value):
+                    ref = match.group("braced") or match.group("bare")
+                    if (
+                        ref != key
+                        and ref in exported_elsewhere
+                        and ref not in exported_here
+                    ):
+                        raise ValueError(
+                            f"Setup item {item!r} runs for {target!r} and "
+                            f"references ${{{ref}}}, but before it only "
+                            f"{exported_elsewhere[ref]!r} exports {ref}, and "
+                            f"that item does not run for {target!r}. Give the "
+                            f"referencing item the same 'on' as the item that "
+                            f"exports {ref}, or export {ref} for both."
+                        )
+                exported_here.add(key)
+
+
+def build_setup_commands(setup: list[SetupItem], target: SetupTarget) -> list[str]:
+    """Build the shell commands of an ordered setup list for one target.
+
+    Each item has one command key ``{command: args}`` (see
+    ``_render_setup_item`` for the kinds) and an optional ``on`` key: ``"job"``
+    renders the item only for the job script, ``"exec"`` only for the
+    ``crewster exec`` login-node script, and ``"both"`` (the default) for both.
+    Items render in list order, so the config author controls execution order
+    directly. Every item is validated whatever ``target`` is, so a malformed
+    item fails on both commands, and ``_check_cross_scope_export_refs`` rejects
+    an export reading a variable exported only for the other target.
+    """
+    cmds: list[str] = []
+    parsed: list[tuple[SetupItem, frozenset[str], str, SetupArgs]] = []
     for item in setup:
+        scope = item.get(_SCOPE_KEY, "both")
+        if not isinstance(scope, str) or scope not in _SETUP_SCOPES:
+            raise ValueError(f"'on' must be one of 'job', 'exec', 'both': {item!r}")
+        targets = _SETUP_SCOPES[scope]
+        command = {k: v for k, v in item.items() if k != _SCOPE_KEY}
         # A multi-key table would silently drop all but the first command; make
         # it an explicit error instead of guessing the author's intent.
-        if len(item) != 1:
+        if len(command) != 1:
             raise ValueError(
-                f"Each setup item must have exactly one command key: {item!r}"
+                "Each setup item must have exactly one command key besides "
+                f"'on': {item!r}"
             )
-        cmd, args = next(iter(item.items()))
-        _validate_arg(cmd)
-        if cmd == "export":
-            if not isinstance(args, dict):
-                raise ValueError(
-                    f"'export' requires a table of KEY = value pairs: {args!r}"
-                )
-            for key, value in args.items():
-                _validate_export_key(key)
-                _validate_export_value(value)
-                cmds.append(f'export {key}="{value}"')
-            continue
-        if isinstance(args, dict):
-            raise ValueError(
-                f"A table value is only allowed for 'export', not {cmd!r}: {args!r}"
-            )
-        allow_space = cmd in {"module", "spack"}
-        # A bare string is the single-spec form for module / spack only; a
-        # generic command takes an explicit argument list so token boundaries
-        # are unambiguous (``"-s unlimited"`` would otherwise be one arg).
-        if isinstance(args, str):
-            if not allow_space:
-                raise ValueError(
-                    f"{cmd!r} requires a list of arguments, not a string: {args!r}"
-                )
-            args_list = [args]
-        else:
-            args_list = args
-        # Reject empty tokens rather than silently dropping them, so a typo like
-        # ``["", "boost"]`` fails loudly instead of rendering a partial command.
-        if any(not a for a in args_list):
-            raise ValueError(f"{cmd!r} has an empty argument: {args!r}")
-        for a in args_list:
-            _validate_arg(a, allow_space=allow_space)
-        if cmd in {"module", "spack"}:
-            # ``module load`` / ``spack load`` need an operand; an empty spec
-            # would emit a bare ``load`` that errors on the remote, so reject it
-            # rather than ship a malformed command.
-            if not args_list:
-                raise ValueError(f"{cmd!r} requires a spec: {args!r}")
-            quoted_args = " ".join(shlex.quote(a) for a in args_list)
-            cmds.append(f"{cmd} load {quoted_args}")
-        else:
-            parts = [shlex.quote(cmd)] + [shlex.quote(a) for a in args_list]
-            cmds.append(" ".join(parts))
+        cmd, args = next(iter(command.items()))
+        rendered = _render_setup_item(cmd, args)
+        parsed.append((item, targets, cmd, args))
+        if target in targets:
+            cmds.extend(rendered)
+    _check_cross_scope_export_refs(parsed)
     return cmds
 
 
@@ -169,6 +259,14 @@ class EnvConfig(BaseModel):
 
     Environment setup is a single ordered ``setup`` list; commands render in
     list order, which is the one place execution order is declared.
+    Each item is a table with one command key, such as
+    ``{module = "gcc/14"}``, plus an optional ``on`` key choosing where it runs:
+    ``on = "job"`` renders it only into the scheduler job script
+    (``crewster submit``), ``on = "exec"`` only into the login-node script of
+    ``crewster exec``, and ``on = "both"`` (the default) into both. Every item
+    is validated for both commands. An item must not run where an item it
+    depends on does not; an export that references a variable exported, earlier
+    in the list, only for the other command is rejected.
     ``extra="forbid"`` makes a removed bucket key (the former ``modules`` /
     ``spack`` / ``exports`` fields) fail loudly rather than be silently dropped
     — a silent drop would leave the environment unconfigured.
@@ -178,9 +276,9 @@ class EnvConfig(BaseModel):
 
     setup: list[SetupItem] = []
 
-    def get_setup_commands(self) -> list[str]:
-        """Render the ordered setup list to shell commands."""
-        return build_setup_commands(self.setup)
+    def get_setup_commands(self, target: SetupTarget) -> list[str]:
+        """Render the ordered setup list to shell commands for ``target``."""
+        return build_setup_commands(self.setup, target)
 
 
 class SyncConfig(BaseModel):

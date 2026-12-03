@@ -420,13 +420,13 @@ def exec_cmd(
         )
     job_workdir = str(Path(remote_workdir) / cwd_relative)
 
-    # Build script: set -e → cd → env setup → user command
+    # Build script: set -e → cd → env setup (items scoped to exec) → user command
     import shlex
 
     lines = [
         "set -e",
         f"cd {shlex.quote(job_workdir)}",
-        *hpc_config.env.get_setup_commands(),
+        *hpc_config.env.get_setup_commands("exec"),
         cmd,
     ]
     script_text = "\n".join(lines)

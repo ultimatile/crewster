@@ -90,7 +90,7 @@ crewster exec --script setup.sh
 crewster exec --workdir /scratch/user/other "cmake .."
 ```
 
-Environment setup (`[env]` section) is applied automatically. The working directory follows the same CWD-relative logic as `crewster submit`.
+Environment setup (`[env]` section) is applied automatically, except items marked `on = "job"` (see [Where an item runs](#where-an-item-runs)). The working directory follows the same CWD-relative logic as `crewster submit`.
 
 ### `crewster submit`
 
@@ -222,7 +222,8 @@ workdir = "/scratch/user/proj"    # Remote working directory; all codes and data
 scheduler = "slurm"                # "slurm" (default) or "pjm"
 
 [env]
-# A single ordered list. Commands run in list order.
+# A single ordered list. Commands run in list order; `on` limits an item to
+# job scripts or to `crewster exec` (see "Where an item runs").
 setup = [
     {module = "gcc/12.2.0"},                  # → module load gcc/12.2.0
     {spack = "python@3.11"},                  # → spack load python@3.11
@@ -244,16 +245,17 @@ gpus = 1               # Example (Slurm): number of GPUs
 
 ### Environment Setup
 
-`setup` is a single ordered list of items. Each item is a one-key table whose
-key is the command name, and items run in the order they are written — `setup`
-is the one place execution order is declared.
+`setup` is a single ordered list of items. Each item is a table with one
+command key, whose name is the command, plus an optional `on` key (see
+[Where an item runs](#where-an-item-runs)). Items run in the order they are
+written — `setup` is the one place execution order is declared.
 
 Item kinds:
 
 - `{module = "gcc/12.2.0"}` → `module load gcc/12.2.0`
 - `{spack = "python@3.11"}` → `spack load python@3.11`
 - `{export = {KEY = "val"}}` → `export KEY="val"`
-- Any other key is a generic command rendered as `<key> <args...>`, e.g.
+- Any other command key is a generic command rendered as `<key> <args...>`, e.g.
   `{ulimit = ["-s", "unlimited"]}` → `ulimit -s unlimited`, or
   `{source = ["/path/to/venv/bin/activate"]}` → `source /path/to/venv/bin/activate`.
   Pass arguments as a list; a no-argument command is `{mycmd = []}`.
@@ -283,6 +285,55 @@ command substitution (`$(...)`, backticks, `${VAR@P}`) is rejected.
 There is intentionally no bare-string or inline raw-command form: an
 unvalidated command is arbitrary code execution. Put arbitrary shell logic in a
 remote script and invoke it with `{source = ["script.sh"]}`.
+
+#### Where an item runs
+
+`crewster submit` renders `setup` into the job script, which runs on a compute
+node. `crewster exec` renders it into a script that runs on the login node.
+By default every item runs in both places. Some sites install a toolchain only
+on compute nodes, so loading its module on the login node fails and stops
+`crewster exec`. Add `on` to an item to choose where it runs:
+
+| `on`               | `crewster exec` (login node) | `crewster submit` (job script) |
+|--------------------|------------------------------|--------------------------------|
+| omitted / `"both"` | runs                         | runs                           |
+| `"job"`            | skipped                      | runs                           |
+| `"exec"`           | runs                         | skipped                        |
+
+```toml
+[env]
+setup = [
+    {module = "gcc/14", on = "job"},      # compute-node-only toolchain
+    {module = "cuda/13.3", on = "job"},
+    {export = {OMP_NUM_THREADS = "8"}},   # runs in both places
+]
+```
+
+`on` is a reserved key, so it cannot name a generic command. Every item is
+validated for both commands, so a malformed `on = "job"` item also makes
+`crewster exec` fail.
+
+An item must not run where an item it depends on does not: a `"both"` item may
+feed a `"job"` item, but not the reverse. crewster checks this for exports. An
+export that references a variable which, earlier in the list, is exported only
+for the other command is rejected, because on that command the reference would
+silently expand to the node's own value or to empty:
+
+```toml
+setup = [
+    {export = {CUQUANTUM_ROOT = "/opt/cuquantum"}, on = "job"},
+    {export = {LD_LIBRARY_PATH = "${CUQUANTUM_ROOT}/lib:${LD_LIBRARY_PATH}"}},  # rejected
+]
+```
+
+Resolve it by giving the referencing export the same `on` as the export it
+reads, or by exporting the variable for both. The check also rejects a
+reference to a variable the node would supply itself, such as Slurm's
+`SLURM_CPUS_PER_TASK` inside a job, when an earlier export sets that variable
+only for the other command; resolve it the same way. An export that extends
+its own variable (`PATH = "/opt/bin:${PATH}"`) is never rejected. Dependencies
+through a module or a sourced script cannot be read from the config and are
+not checked.
 
 ### PJM Configuration
 

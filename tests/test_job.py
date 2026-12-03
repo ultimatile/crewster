@@ -548,6 +548,40 @@ class TestJobManagerTemplate:
         assert "#SBATCH --job-name=test_run" in script
         assert "python train.py" in script
 
+    @staticmethod
+    def _scoped_config():
+        return HpcConfig(
+            cluster=ClusterConfig(host="myhpc", workdir="/scratch/user/proj"),
+            env=EnvConfig(
+                setup=[
+                    {"module": "jobonly", "on": "job"},
+                    {"module": "execonly", "on": "exec"},
+                    {"module": "shared"},
+                ]
+            ),
+        )
+
+    def test_render_job_script_renders_only_job_scoped_setup(self, mock_ssh_manager):
+        manager = JobManager(ssh_manager=mock_ssh_manager, config=self._scoped_config())
+        from crewster.run import RunConfig
+
+        run = RunConfig(run_id="test_run", cmd="echo hi", status="pending")
+        script = manager._render_job_script(run)
+        assert "module load jobonly" in script
+        assert "module load shared" in script
+        assert "execonly" not in script
+
+    def test_legacy_submit_job_renders_only_job_scoped_setup(self, mock_ssh_manager):
+        manager = JobManager(ssh_manager=mock_ssh_manager, config=self._scoped_config())
+        mock_ssh_manager.run_command.return_value = MagicMock(stdout="12345678\n")
+
+        manager.submit_job("echo hi")
+
+        script = mock_ssh_manager.run_command.call_args.kwargs["input_text"]
+        assert "module load jobonly" in script
+        assert "module load shared" in script
+        assert "execonly" not in script
+
     def test_render_job_script_default_cwd(self, mock_ssh_manager, sample_config):
         """Default cwd_relative=Path('.') uses workdir as job working directory"""
         manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
