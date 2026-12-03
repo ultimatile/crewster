@@ -331,6 +331,38 @@ def test_exec_skips_job_scoped_setup(cli_runner, temp_dir, monkeypatch):
     ]
 
 
+_INVALID_SETUP_TOML = (
+    "[cluster]\nhost = 'test'\nworkdir = '~/proj'\n"
+    "[env]\nsetup = [{module = 'gcc', on = 'jobs'}]\n"
+)
+
+
+def _fail_if_called(*args, **kwargs):
+    raise AssertionError("SSH must not be used when [env].setup is invalid")
+
+
+@pytest.mark.parametrize("argv", [["exec", "hostname"], ["submit", "hostname"]])
+def test_invalid_setup_fails_before_ssh_or_run_creation(
+    cli_runner, temp_dir, monkeypatch, argv
+):
+    """An invalid setup list is reported as a one-line error and exit 1, with
+    no SSH round trip (the `~` workdir would otherwise trigger one) and no
+    local run directory."""
+    monkeypatch.chdir(temp_dir)
+    (temp_dir / "crewster.toml").write_text(_INVALID_SETUP_TOML)
+
+    with (
+        patch("crewster.ssh.SSHManager.run_command", _fail_if_called),
+        patch("crewster.ssh.SSHManager.run_script", _fail_if_called),
+    ):
+        result = cli_runner.invoke(app, argv)
+
+    assert result.exit_code == 1
+    assert "Error: invalid [env].setup: 'on' must be one of" in result.stdout
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert not (temp_dir / ".crewster").exists()
+
+
 def test_status_command_exists(cli_runner):
     result = cli_runner.invoke(app, ["status", "--help"])
     assert result.exit_code == 0

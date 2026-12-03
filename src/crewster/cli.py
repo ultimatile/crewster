@@ -12,7 +12,7 @@ import typer
 from typing_extensions import Annotated
 
 from .main import app
-from .config import ConfigManager, HpcConfig, find_config
+from .config import ConfigManager, HpcConfig, SetupTarget, find_config
 from .ssh import SSHManager
 from .sync import SyncManager
 from .job import JobManager, JobStatus
@@ -376,6 +376,22 @@ def sync(
         print("Sync completed.")
 
 
+def _setup_commands_or_exit(hpc_config: HpcConfig, target: SetupTarget) -> list[str]:
+    """Render ``[env].setup`` for ``target``, or print the config error and exit 1.
+
+    Meant to run before any SSH round trip or local run-directory creation,
+    so a ``ValueError`` from rendering the setup list (a bad ``on`` value, a
+    malformed item, a cross-scope export) is reported as one line instead of a
+    traceback. A value the config schema itself rejects, such as a boolean
+    ``on``, fails earlier, when ``_load_config`` builds the config.
+    """
+    try:
+        return hpc_config.env.get_setup_commands(target)
+    except ValueError as e:
+        print(f"Error: invalid [env].setup: {e}")
+        raise typer.Exit(1)
+
+
 @app.command(name="exec")
 def exec_cmd(
     cmd: str = typer.Argument(None),
@@ -408,6 +424,8 @@ def exec_cmd(
     except ValueError:
         cwd_relative = Path(".")
 
+    setup_commands = _setup_commands_or_exit(hpc_config, "exec")
+
     ssh = SSHManager(host=hpc_config.cluster.host)
 
     # Resolve ~ in workdir
@@ -426,7 +444,7 @@ def exec_cmd(
     lines = [
         "set -e",
         f"cd {shlex.quote(job_workdir)}",
-        *hpc_config.env.get_setup_commands("exec"),
+        *setup_commands,
         cmd,
     ]
     script_text = "\n".join(lines)
@@ -463,6 +481,10 @@ def submit(
             print(f"Script not found: {script}")
             raise typer.Exit(1)
         cmd = script.read_text()
+
+    # The job script renders setup again in JobManager; validating here keeps
+    # an invalid setup list from creating a run directory first.
+    _setup_commands_or_exit(hpc_config, "job")
 
     # Get git commit if in a git repo
     ssh = SSHManager(host=hpc_config.cluster.host)

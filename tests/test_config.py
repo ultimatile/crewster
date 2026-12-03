@@ -406,8 +406,7 @@ class TestSetupScope:
 
 
 class TestCrossScopeExportRefs:
-    """An export may not read a variable exported, earlier in the list, only for
-    the other target; a reference to the export's own variable is exempt."""
+    """The rule ``_check_cross_scope_export_refs`` documents, from both sides."""
 
     @pytest.mark.parametrize("producer_on", ["job", "exec"])
     @pytest.mark.parametrize("ref", ["${A}", "$A"])

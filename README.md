@@ -314,10 +314,13 @@ validated for both commands, so a malformed `on = "job"` item also makes
 `crewster exec` fail.
 
 An item must not run where an item it depends on does not: a `"both"` item may
-feed a `"job"` item, but not the reverse. crewster checks this for exports. An
-export that references a variable which, earlier in the list, is exported only
-for the other command is rejected, because on that command the reference would
-silently expand to whatever the shell already holds for it, or to empty:
+feed a `"job"` item, but not the reverse. crewster checks this only for
+exports, one `$VAR` / `${VAR}` reference at a time: a reference in a
+`KEY = value` entry makes both commands reject the setup list when, for a
+command the entry runs for, `VAR` was exported earlier (in list order, and
+within one `export` table in table order) only by items that do not run for
+that command, because there the reference would silently expand to whatever
+the shell already holds for it, or to empty:
 
 ```toml
 setup = [
@@ -328,17 +331,17 @@ setup = [
 
 Resolve it by giving the referencing export the same `on` as the export it
 reads, or by exporting the variable for both. The check looks only at exports,
-so it also rejects a reference to a variable that, on that command, the node
+so it also rejects a reference to a variable that, for that command, the node
 or an earlier non-export item (`module`, `spack`, `source` or another command)
 supplies — such as Slurm's `SLURM_CPUS_PER_TASK` inside a job — when an earlier
-export sets that variable only for the other command. Only exports earlier in
-the list count, so resolve that case by moving the referencing export above
-every export that sets the variable only for the other command. A reference to
-the export's own variable (`PATH = "/opt/bin:${PATH}"`) is exempt, but other
-references in the same value are still checked, as `${CUQUANTUM_ROOT}` is in
-the example above. What a non-export item sets cannot be read from the config,
-so an export that relies on a variable set only by a non-export item scoped to
-the other command is not rejected.
+export that does not run for that command sets the variable and no earlier
+export that runs for it does. Only exports earlier in the list count, so
+resolve that case by moving the referencing export above every such export. A
+reference to the entry's own `KEY`
+(`PATH = "/opt/bin:${PATH}"`) is never rejected, but other references in the
+same value are still checked, as `${CUQUANTUM_ROOT}` is in the example above.
+What a non-export item sets cannot be read from the config, so such an item
+neither causes nor prevents a rejection.
 
 ### PJM Configuration
 

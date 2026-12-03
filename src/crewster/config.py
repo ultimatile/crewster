@@ -167,7 +167,7 @@ def _render_setup_item(cmd: str, args: SetupArgs) -> list[str]:
 def _check_cross_scope_export_refs(
     parsed: list[tuple[SetupItem, frozenset[SetupTarget], str, SetupArgs]],
 ) -> None:
-    """Reject an export that reads a variable exported only for the other target.
+    """Reject an export reading a variable exported earlier only where it doesn't run.
 
     For each target, walk the ``export`` entries in the order they are emitted
     (items in list order, entries of one table in table order). An entry that
@@ -202,8 +202,8 @@ def _check_cross_scope_export_refs(
                         and ref not in exported_here
                     ):
                         raise ValueError(
-                            f"[env].setup is checked for both commands. Setup "
-                            f"item {item!r} runs for {target!r} and references "
+                            f"Setup is checked for both commands. Setup item "
+                            f"{item!r} runs for {target!r} and references "
                             f"{match.group(0)}, but before it {ref} is exported "
                             f"only by items that do not run for {target!r}, "
                             f"such as {exported_elsewhere[ref]!r}. Give the "
@@ -274,17 +274,20 @@ class EnvConfig(BaseModel):
     ``{module = "gcc/14"}``, plus an optional ``on`` key choosing where it runs:
     ``on = "job"`` renders it only into the scheduler job script
     (``crewster submit``), ``on = "exec"`` only into the login-node script of
-    ``crewster exec``, and ``on = "both"`` (the default) into both. Every item
-    is validated for both commands. An item must not run where an item it
-    depends on does not. Only exports are checked for this: an export that
-    references a variable exported, earlier in the list, only for the other
-    command is rejected, except for a reference to the export's own variable
-    (``PATH = "/opt/bin:${PATH}"``). What a non-export item (``module``,
-    ``spack``, ``source`` or another command) sets cannot be read from the
-    config: an export relying on a variable that only such an item scoped to
-    the other command sets is not rejected, and a variable such an item
-    supplies does not keep an export that references it from being rejected
-    under the rule above.
+    ``crewster exec``, and ``on = "both"`` (the default) into both; any other
+    ``on`` value is rejected. ``on`` is reserved and cannot name a command.
+    Every item is validated for both commands.
+
+    An item must not run where an item it depends on does not. crewster checks
+    this only for exports, one ``$VAR`` / ``${VAR}`` reference at a time: a
+    reference in a ``KEY = value`` entry makes both commands reject the setup
+    list when, for a command the entry runs for, ``VAR`` was exported earlier
+    (in list order, and within one export table in table order) only by items
+    that do not run for that command. A reference to the entry's own ``KEY``
+    (``PATH = "/opt/bin:${PATH}"``) is never rejected. What a non-export item
+    (``module``, ``spack``, ``source`` or another command) sets cannot be read
+    from the config, so such an item neither causes nor prevents a rejection.
+
     ``extra="forbid"`` makes a removed bucket key (the former ``modules`` /
     ``spack`` / ``exports`` fields) fail loudly rather than be silently dropped
     — a silent drop would leave the environment unconfigured.
