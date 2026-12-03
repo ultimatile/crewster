@@ -386,6 +386,15 @@ class TestSetupScope:
                 r"\$\{A\}",
                 id="single-scope-consumer-of-other-scope-producer",
             ),
+            pytest.param(
+                [
+                    {"export": {"X": "/x"}, "on": "job"},
+                    {"module": "y", "on": "exec"},
+                    {"export": {"B": "${X}"}},
+                ],
+                r"\$\{X\}",
+                id="module-in-between-does-not-clear-the-check",
+            ),
         ],
     )
     @pytest.mark.parametrize("target", SETUP_TARGETS)
@@ -415,9 +424,11 @@ class TestCrossScopeExportRefs:
             config.get_setup_commands(target)
         message = str(excinfo.value)
         assert f"runs for '{other}'" in message
-        assert "${A}" in message
+        assert f"references {ref}," in message
+        assert "checked for both commands" in message
         assert "'on': '" + producer_on + "'" in message
         assert "export A for both" in message
+        assert "move the referencing item above every export of A" in message
 
     @pytest.mark.parametrize(
         "setup",
@@ -439,6 +450,20 @@ class TestCrossScopeExportRefs:
                     {"export": {"B": "${A}"}, "on": "job"},
                 ],
                 id="consumer-shares-producer-scope",
+            ),
+            pytest.param(
+                [
+                    {
+                        "export": {"OMP_NUM_THREADS": "${SLURM_CPUS_PER_TASK}"},
+                        "on": "job",
+                    },
+                    {"export": {"SLURM_CPUS_PER_TASK": "1"}, "on": "exec"},
+                ],
+                id="reference-placed-before-other-scope-export",
+            ),
+            pytest.param(
+                [{"module": "x", "on": "job"}, {"export": {"B": "${X}"}}],
+                id="module-set-variable-is-not-tracked",
             ),
             pytest.param(
                 [

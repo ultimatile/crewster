@@ -173,8 +173,9 @@ def _check_cross_scope_export_refs(
     (items in list order, entries of one table in table order). An entry that
     renders for the target and references ``$X`` / ``${X}`` raises when ``X``
     was exported earlier only by entries that do not render for the target: on
-    that target the reference would expand to whatever the node holds for
-    ``X``, or to empty, with no error. A reference to the entry's own key
+    that target the reference would expand to whatever the shell already holds
+    for ``X`` (from the node, or from an earlier non-export item), or to empty,
+    with no error. A reference to the entry's own key
     (``P = "/b:${P}"``) is exempt, since it extends each target's own value;
     other references in the same value are still checked. Both targets are
     checked on every call, so whether a config raises does not depend on which
@@ -201,12 +202,17 @@ def _check_cross_scope_export_refs(
                         and ref not in exported_here
                     ):
                         raise ValueError(
-                            f"Setup item {item!r} runs for {target!r} and "
-                            f"references ${{{ref}}}, but before it {ref} is "
-                            f"exported only by items that do not run for "
-                            f"{target!r}, such as {exported_elsewhere[ref]!r}. "
-                            f"Give the referencing item the same 'on' as the "
-                            f"item that exports {ref}, or export {ref} for both."
+                            f"[env].setup is checked for both commands. Setup "
+                            f"item {item!r} runs for {target!r} and references "
+                            f"{match.group(0)}, but before it {ref} is exported "
+                            f"only by items that do not run for {target!r}, "
+                            f"such as {exported_elsewhere[ref]!r}. Give the "
+                            f"referencing item the same 'on' as the item that "
+                            f"exports {ref}, or export {ref} for both. If the "
+                            f"node or another setup item supplies {ref} for "
+                            f"{target!r}, move the referencing item above every "
+                            f"export of {ref} that does not run for {target!r} "
+                            f"instead."
                         )
                 exported_here.add(key)
 
@@ -273,8 +279,12 @@ class EnvConfig(BaseModel):
     depends on does not. Only exports are checked for this: an export that
     references a variable exported, earlier in the list, only for the other
     command is rejected, except for a reference to the export's own variable
-    (``PATH = "/opt/bin:${PATH}"``). A dependency through a module or a sourced
-    script cannot be read from the config and is not checked.
+    (``PATH = "/opt/bin:${PATH}"``). What a non-export item (``module``,
+    ``spack``, ``source`` or another command) sets cannot be read from the
+    config: an export relying on a variable that only such an item scoped to
+    the other command sets is not rejected, and a variable such an item
+    supplies does not keep an export that references it from being rejected
+    under the rule above.
     ``extra="forbid"`` makes a removed bucket key (the former ``modules`` /
     ``spack`` / ``exports`` fields) fail loudly rather than be silently dropped
     — a silent drop would leave the environment unconfigured.

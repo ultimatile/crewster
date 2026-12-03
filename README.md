@@ -317,7 +317,7 @@ An item must not run where an item it depends on does not: a `"both"` item may
 feed a `"job"` item, but not the reverse. crewster checks this for exports. An
 export that references a variable which, earlier in the list, is exported only
 for the other command is rejected, because on that command the reference would
-silently expand to the node's own value or to empty:
+silently expand to whatever the shell already holds for it, or to empty:
 
 ```toml
 setup = [
@@ -327,15 +327,18 @@ setup = [
 ```
 
 Resolve it by giving the referencing export the same `on` as the export it
-reads, or by exporting the variable for both. The check also rejects a
-reference to a variable the node would supply itself, such as Slurm's
-`SLURM_CPUS_PER_TASK` inside a job, when an earlier export sets that variable
-only for the other command; resolve it the same way. A reference to the
-export's own variable (`PATH = "/opt/bin:${PATH}"`) is exempt, but other
+reads, or by exporting the variable for both. The check looks only at exports,
+so it also rejects a reference to a variable that, on that command, the node
+or an earlier non-export item (`module`, `spack`, `source` or another command)
+supplies — such as Slurm's `SLURM_CPUS_PER_TASK` inside a job — when an earlier
+export sets that variable only for the other command. Only exports earlier in
+the list count, so resolve that case by moving the referencing export above
+every export that sets the variable only for the other command. A reference to
+the export's own variable (`PATH = "/opt/bin:${PATH}"`) is exempt, but other
 references in the same value are still checked, as `${CUQUANTUM_ROOT}` is in
-the example above. Dependencies
-through a module or a sourced script cannot be read from the config and are
-not checked.
+the example above. What a non-export item sets cannot be read from the config,
+so an export that relies on a variable set only by a non-export item scoped to
+the other command is not rejected.
 
 ### PJM Configuration
 
