@@ -561,7 +561,7 @@ class TestJobManagerTemplate:
             ),
         )
 
-    def test_render_job_script_renders_only_job_scoped_setup(self, mock_ssh_manager):
+    def test_render_job_script_skips_exec_scoped_setup(self, mock_ssh_manager):
         manager = JobManager(ssh_manager=mock_ssh_manager, config=self._scoped_config())
         from crewster.run import RunConfig
 
@@ -571,7 +571,7 @@ class TestJobManagerTemplate:
         assert "module load shared" in script
         assert "execonly" not in script
 
-    def test_legacy_submit_job_renders_only_job_scoped_setup(self, mock_ssh_manager):
+    def test_legacy_submit_job_skips_exec_scoped_setup(self, mock_ssh_manager):
         manager = JobManager(ssh_manager=mock_ssh_manager, config=self._scoped_config())
         mock_ssh_manager.run_command.return_value = MagicMock(stdout="12345678\n")
 

@@ -330,8 +330,10 @@ Resolve it by giving the referencing export the same `on` as the export it
 reads, or by exporting the variable for both. The check also rejects a
 reference to a variable the node would supply itself, such as Slurm's
 `SLURM_CPUS_PER_TASK` inside a job, when an earlier export sets that variable
-only for the other command; resolve it the same way. An export that extends
-its own variable (`PATH = "/opt/bin:${PATH}"`) is never rejected. Dependencies
+only for the other command; resolve it the same way. A reference to the
+export's own variable (`PATH = "/opt/bin:${PATH}"`) is exempt, but other
+references in the same value are still checked, as `${CUQUANTUM_ROOT}` is in
+the example above. Dependencies
 through a module or a sourced script cannot be read from the config and are
 not checked.
 

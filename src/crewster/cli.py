@@ -420,7 +420,7 @@ def exec_cmd(
         )
     job_workdir = str(Path(remote_workdir) / cwd_relative)
 
-    # Build script: set -e → cd → env setup (items scoped to exec) → user command
+    # Build script: set -e → cd → env setup (items whose scope includes exec) → user command
     import shlex
 
     lines = [

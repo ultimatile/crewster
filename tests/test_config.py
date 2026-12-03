@@ -11,8 +11,11 @@ from crewster.config import (
     PjmConfig,
     HpcConfig,
     ConfigManager,
+    SetupItem,
+    build_setup_commands,
     find_config,
     _validate_dq_shell_value,
+    _SETUP_TARGETS as SETUP_TARGETS,
 )
 
 
@@ -274,11 +277,15 @@ class TestSetupScope:
         ],
     )
     def test_scope_matrix(self, on, target, rendered):
-        item = {"module": "gcc/14"}
+        item: SetupItem = {"module": "gcc/14"}
         if on is not None:
             item["on"] = on
         cmds = EnvConfig(setup=[item]).get_setup_commands(target)
         assert cmds == (["module load gcc/14"] if rendered else [])
+
+    def test_unknown_target_rejected(self):
+        with pytest.raises(ValueError, match="Unknown setup target 'submit'"):
+            build_setup_commands([{"module": "gcc/14"}], "submit")  # pyright: ignore[reportArgumentType]
 
     def test_on_key_position_does_not_matter(self):
         config = EnvConfig(setup=[{"on": "job", "module": "gcc/14"}])
@@ -323,41 +330,79 @@ class TestSetupScope:
         assert config.get_setup_commands("exec") == expected
         assert config.get_setup_commands("job") == expected
 
-    @pytest.mark.parametrize("on", ["jobs", "", "Job", ["job"], {"a": "b"}])
-    @pytest.mark.parametrize("target", ["exec", "job"])
-    def test_invalid_on_rejected(self, on, target):
-        config = EnvConfig(setup=[{"module": "gcc/14", "on": on}])
-        with pytest.raises(ValueError, match="'job', 'exec', 'both'"):
-            config.get_setup_commands(target)
-
-    def test_on_reserved_as_command_name(self):
-        config = EnvConfig(setup=[{"on": ["x"]}])
-        with pytest.raises(ValueError, match="'job', 'exec', 'both'"):
-            config.get_setup_commands("job")
+    _BAD_ON = "'on' must be one of 'both', 'exec', 'job'"
+    _KEY_COUNT = "exactly one command key besides 'on'"
 
     @pytest.mark.parametrize(
-        "item",
-        [{"on": "job"}, {"module": "a", "spack": "b", "on": "job"}],
+        ("setup", "match"),
+        [
+            ([{"module": "gcc/14", "on": "jobs"}], _BAD_ON),
+            ([{"module": "gcc/14", "on": ""}], _BAD_ON),
+            ([{"module": "gcc/14", "on": "Job"}], _BAD_ON),
+            ([{"module": "gcc/14", "on": ["job"]}], _BAD_ON),
+            ([{"module": "gcc/14", "on": {"a": "b"}}], _BAD_ON),
+            pytest.param([{"on": ["x"]}], _BAD_ON, id="on-reserved-as-command-name"),
+            pytest.param([{"on": "job"}], _KEY_COUNT, id="no-command-key"),
+            pytest.param(
+                [{"module": "a", "spack": "b", "on": "job"}],
+                _KEY_COUNT,
+                id="two-command-keys",
+            ),
+            pytest.param(
+                [{"export": {"1BAD": "x"}, "on": "job"}],
+                "Invalid environment variable name",
+                id="job-only-item-validated",
+            ),
+            pytest.param(
+                [{"export": {"1BAD": "x"}, "on": "exec"}],
+                "Invalid environment variable name",
+                id="exec-only-item-validated",
+            ),
+            pytest.param(
+                [
+                    {"export": {"CUQUANTUM_ROOT": "/opt/cuquantum"}, "on": "job"},
+                    {
+                        "export": {
+                            "LD_LIBRARY_PATH": "${CUQUANTUM_ROOT}/lib:${LD_LIBRARY_PATH}"
+                        }
+                    },
+                ],
+                r"\$\{CUQUANTUM_ROOT\}",
+                id="self-reference-does-not-exempt-other-references",
+            ),
+            pytest.param(
+                [
+                    {"export": {"A": "/x"}, "on": "job"},
+                    {"export": {"B": "${A}", "A": "/shared"}},
+                ],
+                r"\$\{A\}",
+                id="in-table-assignment-after-reference",
+            ),
+            pytest.param(
+                [
+                    {"export": {"A": "/x"}, "on": "job"},
+                    {"export": {"B": "${A}"}, "on": "exec"},
+                ],
+                r"\$\{A\}",
+                id="single-scope-consumer-of-other-scope-producer",
+            ),
+        ],
     )
-    @pytest.mark.parametrize("target", ["exec", "job"])
-    def test_command_key_count_excludes_on(self, item, target):
-        config = EnvConfig(setup=[item])
-        with pytest.raises(ValueError, match="exactly one command key besides 'on'"):
-            config.get_setup_commands(target)
-
-    @pytest.mark.parametrize(("on", "target"), [("job", "exec"), ("exec", "job")])
-    def test_item_is_validated_where_it_does_not_render(self, on, target):
-        config = EnvConfig(setup=[{"export": {"1BAD": "x"}, "on": on}])
-        with pytest.raises(ValueError, match="Invalid environment variable name"):
-            config.get_setup_commands(target)
+    @pytest.mark.parametrize("target", SETUP_TARGETS)
+    def test_rejected(self, setup, match, target):
+        """Every rejection holds for both targets, including items that the
+        target does not render."""
+        with pytest.raises(ValueError, match=match):
+            EnvConfig(setup=setup).get_setup_commands(target)
 
 
 class TestCrossScopeExportRefs:
-    """An export may not read a variable exported only for the other target."""
+    """An export may not read a variable exported, earlier in the list, only for
+    the other target; a reference to the export's own variable is exempt."""
 
     @pytest.mark.parametrize("producer_on", ["job", "exec"])
     @pytest.mark.parametrize("ref", ["${A}", "$A"])
-    @pytest.mark.parametrize("target", ["exec", "job"])
+    @pytest.mark.parametrize("target", SETUP_TARGETS)
     def test_reference_to_other_target_export_rejected(self, producer_on, ref, target):
         config = EnvConfig(
             setup=[
@@ -374,16 +419,6 @@ class TestCrossScopeExportRefs:
         assert "'on': '" + producer_on + "'" in message
         assert "export A for both" in message
 
-    def test_assignment_after_reference_within_table_rejected(self):
-        config = EnvConfig(
-            setup=[
-                {"export": {"A": "/x"}, "on": "job"},
-                {"export": {"B": "${A}", "A": "/shared"}},
-            ]
-        )
-        with pytest.raises(ValueError, match=r"\$\{A\}"):
-            config.get_setup_commands("job")
-
     @pytest.mark.parametrize(
         "setup",
         [
@@ -397,6 +432,13 @@ class TestCrossScopeExportRefs:
             pytest.param(
                 [{"export": {"A": "/x"}}, {"export": {"B": "${A}"}, "on": "job"}],
                 id="producer-in-both-scopes",
+            ),
+            pytest.param(
+                [
+                    {"export": {"A": "/x"}, "on": "job"},
+                    {"export": {"B": "${A}"}, "on": "job"},
+                ],
+                id="consumer-shares-producer-scope",
             ),
             pytest.param(
                 [
@@ -423,7 +465,7 @@ class TestCrossScopeExportRefs:
             ),
         ],
     )
-    @pytest.mark.parametrize("target", ["exec", "job"])
+    @pytest.mark.parametrize("target", SETUP_TARGETS)
     def test_accepted(self, setup, target):
         EnvConfig(setup=setup).get_setup_commands(target)
 

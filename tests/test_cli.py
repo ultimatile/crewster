@@ -304,7 +304,7 @@ def test_submit_script_not_found(cli_runner, temp_dir, monkeypatch):
     assert "Script not found" in result.stdout
 
 
-def test_exec_renders_only_exec_scoped_setup(cli_runner, temp_dir, monkeypatch):
+def test_exec_skips_job_scoped_setup(cli_runner, temp_dir, monkeypatch):
     """`exec` runs items scoped `exec` or `both` and skips `on = "job"` ones,
     in the order set -e → cd → setup → user command."""
     monkeypatch.chdir(temp_dir)

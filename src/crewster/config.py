@@ -5,7 +5,7 @@ import shlex
 import sys
 import tomllib
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 import tomli_w
 from pydantic import BaseModel, ConfigDict, field_validator
@@ -23,14 +23,14 @@ SetupItem = dict[str, SetupArgs]
 # ``crewster exec``, ``job`` is the scheduler job script built by
 # ``crewster submit``.
 SetupTarget = Literal["exec", "job"]
+_SETUP_TARGETS: tuple[SetupTarget, ...] = get_args(SetupTarget)
 
 # The reserved ``on`` key of a setup item, mapped to the targets it renders for.
 # An item without ``on`` renders for both.
 _SCOPE_KEY = "on"
-_SETUP_SCOPES: dict[str, frozenset[str]] = {
-    "both": frozenset({"exec", "job"}),
-    "exec": frozenset({"exec"}),
-    "job": frozenset({"job"}),
+_SETUP_SCOPES: dict[str, frozenset[SetupTarget]] = {
+    "both": frozenset(_SETUP_TARGETS),
+    **{target: frozenset({target}) for target in _SETUP_TARGETS},
 }
 
 SHELL_SPECIAL = set(";|&`$<>\\'\"\n ")
@@ -165,7 +165,7 @@ def _render_setup_item(cmd: str, args: SetupArgs) -> list[str]:
 
 
 def _check_cross_scope_export_refs(
-    parsed: list[tuple[SetupItem, frozenset[str], str, SetupArgs]],
+    parsed: list[tuple[SetupItem, frozenset[SetupTarget], str, SetupArgs]],
 ) -> None:
     """Reject an export that reads a variable exported only for the other target.
 
@@ -174,12 +174,13 @@ def _check_cross_scope_export_refs(
     renders for the target and references ``$X`` / ``${X}`` raises when ``X``
     was exported earlier only by entries that do not render for the target: on
     that target the reference would expand to whatever the node holds for
-    ``X``, or to empty, with no error. A self-reference (``P = "/b:${P}"``) is
-    exempt, since it extends each target's own value. Both targets are checked
-    on every call, so whether a config raises does not depend on which target
-    is being rendered.
+    ``X``, or to empty, with no error. A reference to the entry's own key
+    (``P = "/b:${P}"``) is exempt, since it extends each target's own value;
+    other references in the same value are still checked. Both targets are
+    checked on every call, so whether a config raises does not depend on which
+    target is being rendered.
     """
-    for target in ("exec", "job"):
+    for target in _SETUP_TARGETS:
         exported_here: set[str] = set()
         exported_elsewhere: dict[str, SetupItem] = {}
         for item, targets, cmd, args in parsed:
@@ -201,11 +202,11 @@ def _check_cross_scope_export_refs(
                     ):
                         raise ValueError(
                             f"Setup item {item!r} runs for {target!r} and "
-                            f"references ${{{ref}}}, but before it only "
-                            f"{exported_elsewhere[ref]!r} exports {ref}, and "
-                            f"that item does not run for {target!r}. Give the "
-                            f"referencing item the same 'on' as the item that "
-                            f"exports {ref}, or export {ref} for both."
+                            f"references ${{{ref}}}, but before it {ref} is "
+                            f"exported only by items that do not run for "
+                            f"{target!r}, such as {exported_elsewhere[ref]!r}. "
+                            f"Give the referencing item the same 'on' as the "
+                            f"item that exports {ref}, or export {ref} for both."
                         )
                 exported_here.add(key)
 
@@ -219,15 +220,19 @@ def build_setup_commands(setup: list[SetupItem], target: SetupTarget) -> list[st
     ``crewster exec`` login-node script, and ``"both"`` (the default) for both.
     Items render in list order, so the config author controls execution order
     directly. Every item is validated whatever ``target`` is, so a malformed
-    item fails on both commands, and ``_check_cross_scope_export_refs`` rejects
-    an export reading a variable exported only for the other target.
+    item fails on both commands; the list is then checked by
+    ``_check_cross_scope_export_refs``, whose docstring states which exports it
+    rejects.
     """
+    if target not in _SETUP_TARGETS:
+        raise ValueError(f"Unknown setup target {target!r}: {_SETUP_TARGETS!r}")
     cmds: list[str] = []
-    parsed: list[tuple[SetupItem, frozenset[str], str, SetupArgs]] = []
+    parsed: list[tuple[SetupItem, frozenset[SetupTarget], str, SetupArgs]] = []
     for item in setup:
         scope = item.get(_SCOPE_KEY, "both")
         if not isinstance(scope, str) or scope not in _SETUP_SCOPES:
-            raise ValueError(f"'on' must be one of 'job', 'exec', 'both': {item!r}")
+            allowed = ", ".join(repr(s) for s in _SETUP_SCOPES)
+            raise ValueError(f"'on' must be one of {allowed}: {item!r}")
         targets = _SETUP_SCOPES[scope]
         command = {k: v for k, v in item.items() if k != _SCOPE_KEY}
         # A multi-key table would silently drop all but the first command; make
@@ -265,8 +270,11 @@ class EnvConfig(BaseModel):
     (``crewster submit``), ``on = "exec"`` only into the login-node script of
     ``crewster exec``, and ``on = "both"`` (the default) into both. Every item
     is validated for both commands. An item must not run where an item it
-    depends on does not; an export that references a variable exported, earlier
-    in the list, only for the other command is rejected.
+    depends on does not. Only exports are checked for this: an export that
+    references a variable exported, earlier in the list, only for the other
+    command is rejected, except for a reference to the export's own variable
+    (``PATH = "/opt/bin:${PATH}"``). A dependency through a module or a sourced
+    script cannot be read from the config and is not checked.
     ``extra="forbid"`` makes a removed bucket key (the former ``modules`` /
     ``spack`` / ``exports`` fields) fail loudly rather than be silently dropped
     — a silent drop would leave the environment unconfigured.
