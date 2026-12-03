@@ -331,6 +331,11 @@ def test_exec_skips_job_scoped_setup(cli_runner, temp_dir, monkeypatch):
     ]
 
 
+def _assert_no_traceback(result) -> None:
+    """The command raised nothing other than ``SystemExit`` (no traceback)."""
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
 _INVALID_SETUP_TOML = (
     "[cluster]\nhost = 'test'\nworkdir = '~/proj'\n"
     "[env]\nsetup = [{module = 'gcc', on = 'jobs'}]\n"
@@ -359,8 +364,26 @@ def test_invalid_setup_fails_before_ssh_or_run_creation(
 
     assert result.exit_code == 1
     assert "Error: invalid [env].setup: 'on' must be one of" in result.stdout
-    assert result.exception is None or isinstance(result.exception, SystemExit)
+    _assert_no_traceback(result)
     assert not (temp_dir / ".crewster").exists()
+
+
+@pytest.mark.parametrize("argv", [["exec", "hostname"], ["status", "123"]])
+def test_schema_invalid_config_reported_without_traceback(
+    cli_runner, temp_dir, monkeypatch, argv
+):
+    """A value the config schema rejects (a boolean `on`) is reported by config
+    loading as an error with exit 1, both for a command that renders setup and
+    for one that does not."""
+    monkeypatch.chdir(temp_dir)
+    (temp_dir / "crewster.toml").write_text(
+        "[cluster]\nhost = 'test'\nworkdir = '/remote/proj'\n"
+        "[env]\nsetup = [{module = 'gcc', on = true}]\n"
+    )
+    result = cli_runner.invoke(app, argv)
+    assert result.exit_code == 1
+    assert "Error: invalid config" in result.stdout
+    _assert_no_traceback(result)
 
 
 def test_status_command_exists(cli_runner):
@@ -552,7 +575,7 @@ def test_status_scheduler_rejected_id_reports_run_not_found(
         result = cli_runner.invoke(app, ["status", "r1"])
 
     assert result.exit_code == 1
-    assert result.exception is None or isinstance(result.exception, SystemExit)
+    _assert_no_traceback(result)
     assert "Run not found: r1" in result.stdout
     assert "no runs recorded" in result.stdout
     # The rejection is classified at its first observation; a second SSH

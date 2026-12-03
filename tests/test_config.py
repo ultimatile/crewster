@@ -427,7 +427,24 @@ class TestCrossScopeExportRefs:
         assert "checked for both commands" in message
         assert "'on': '" + producer_on + "'" in message
         assert "export A for both" in message
-        assert "move the referencing item above every export of A" in message
+        # The referencing item runs for both targets, so moving it above the
+        # export could break the other target; the message suggests a split.
+        assert "move the referencing item" not in message
+        assert "split the referencing item into one copy per command" in message
+
+    def test_move_advice_only_for_single_scope_reference(self):
+        config = EnvConfig(
+            setup=[
+                {"export": {"A": "1"}, "on": "exec"},
+                {"export": {"A": "2"}, "on": "exec"},
+                {"export": {"B": "${A}"}, "on": "job"},
+            ]
+        )
+        with pytest.raises(ValueError) as excinfo:
+            config.get_setup_commands("job")
+        message = str(excinfo.value)
+        assert "move the referencing item above those exports" in message
+        assert "'A': '1'" in message and "'A': '2'" in message
 
     @pytest.mark.parametrize(
         "setup",

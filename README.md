@@ -335,13 +335,17 @@ so it also rejects a reference to a variable that, for that command, the node
 or an earlier non-export item (`module`, `spack`, `source` or another command)
 supplies — such as Slurm's `SLURM_CPUS_PER_TASK` inside a job — when an earlier
 export that does not run for that command sets the variable and no earlier
-export that runs for it does. Only exports earlier in the list count, so
-resolve that case by moving the referencing export above every such export. A
-reference to the entry's own `KEY`
-(`PATH = "/opt/bin:${PATH}"`) is never rejected, but other references in the
-same value are still checked, as `${CUQUANTUM_ROOT}` is in the example above.
-What a non-export item sets cannot be read from the config, so such an item
-neither causes nor prevents a rejection.
+export that runs for it does. Only exports earlier in the list count, so when
+the referencing export runs only for that command, resolve that case by moving
+it above every such export. Do not move an export that runs for both commands,
+because the other command may need the variable from those exports; split it
+into one copy per command instead, and move only the copy for the command
+where the variable comes from elsewhere. A
+reference to the entry's own `KEY` (`PATH = "/opt/bin:${PATH}"`) is never
+rejected, but other references in the same value are still checked, as
+`${CUQUANTUM_ROOT}` is in the example above. What a non-export item sets cannot
+be read from the config, so such an item neither causes nor prevents a
+rejection.
 
 ### PJM Configuration
 

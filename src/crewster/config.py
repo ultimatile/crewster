@@ -183,7 +183,7 @@ def _check_cross_scope_export_refs(
     """
     for target in _SETUP_TARGETS:
         exported_here: set[str] = set()
-        exported_elsewhere: dict[str, SetupItem] = {}
+        exported_elsewhere: dict[str, list[SetupItem]] = {}
         for item, targets, cmd, args in parsed:
             if cmd != "export":
                 continue
@@ -192,7 +192,7 @@ def _check_cross_scope_export_refs(
             renders_here = target in targets
             for key, value in args.items():
                 if not renders_here:
-                    exported_elsewhere[key] = item
+                    exported_elsewhere.setdefault(key, []).append(item)
                     continue
                 for match in _SAFE_VAR_REF.finditer(value):
                     ref = match.group("braced") or match.group("bare")
@@ -201,19 +201,31 @@ def _check_cross_scope_export_refs(
                         and ref in exported_elsewhere
                         and ref not in exported_here
                     ):
-                        raise ValueError(
+                        message = (
                             f"Setup is checked for both commands. Setup item "
                             f"{item!r} runs for {target!r} and references "
                             f"{match.group(0)}, but before it {ref} is exported "
-                            f"only by items that do not run for {target!r}, "
-                            f"such as {exported_elsewhere[ref]!r}. Give the "
-                            f"referencing item the same 'on' as the item that "
-                            f"exports {ref}, or export {ref} for both. If the "
-                            f"node or another setup item supplies {ref} for "
-                            f"{target!r}, move the referencing item above every "
-                            f"export of {ref} that does not run for {target!r} "
-                            f"instead."
+                            f"only by items that do not run for {target!r}: "
+                            f"{exported_elsewhere[ref]!r}. Give the referencing "
+                            f"item the same 'on' as the item that exports "
+                            f"{ref}, or export {ref} for both."
                         )
+                        if targets == {target}:
+                            message += (
+                                f" If the node or another setup item supplies "
+                                f"{ref} for {target!r}, move the referencing "
+                                f"item above those exports instead."
+                            )
+                        else:
+                            # Moving an item that also runs for the other
+                            # target could break that target instead.
+                            message += (
+                                f" If the node or another setup item supplies "
+                                f"{ref} for {target!r}, split the referencing "
+                                f"item into one copy per command and move the "
+                                f"{target!r} copy above those exports."
+                            )
+                        raise ValueError(message)
                 exported_here.add(key)
 
 
@@ -284,7 +296,8 @@ class EnvConfig(BaseModel):
     list when, for a command the entry runs for, ``VAR`` was exported earlier
     (in list order, and within one export table in table order) only by items
     that do not run for that command. A reference to the entry's own ``KEY``
-    (``PATH = "/opt/bin:${PATH}"``) is never rejected. What a non-export item
+    (``PATH = "/opt/bin:${PATH}"``) never causes a rejection; other references
+    in the same value are still checked. What a non-export item
     (``module``, ``spack``, ``source`` or another command) sets cannot be read
     from the config, so such an item neither causes nor prevents a rejection.
 

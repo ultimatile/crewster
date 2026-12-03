@@ -9,6 +9,7 @@ from typing import Optional
 
 import tomli_w
 import typer
+from pydantic import ValidationError
 from typing_extensions import Annotated
 
 from .main import app
@@ -189,7 +190,12 @@ def _load_config(
         project_root = project_dir.resolve()
     else:
         project_root = path.resolve().parent
-    return project_root, manager.load_config(path)
+    try:
+        hpc_config = manager.load_config(path)
+    except ValidationError as e:
+        print(f"Error: invalid config {path}:\n{e}")
+        raise typer.Exit(1)
+    return project_root, hpc_config
 
 
 def _print_run_not_found(id: str, run_manager: RunManager) -> None:
@@ -383,7 +389,7 @@ def _setup_commands_or_exit(hpc_config: HpcConfig, target: SetupTarget) -> list[
     so a ``ValueError`` from rendering the setup list (a bad ``on`` value, a
     malformed item, a cross-scope export) is reported as one line instead of a
     traceback. A value the config schema itself rejects, such as a boolean
-    ``on``, fails earlier, when ``_load_config`` builds the config.
+    ``on``, is reported earlier, by ``_load_config``.
     """
     try:
         return hpc_config.env.get_setup_commands(target)
