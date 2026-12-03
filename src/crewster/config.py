@@ -164,9 +164,12 @@ def _render_setup_item(cmd: str, args: SetupArgs) -> list[str]:
     return [" ".join(parts)]
 
 
-def _check_cross_scope_export_refs(
-    parsed: list[tuple[SetupItem, frozenset[SetupTarget], str, SetupArgs]],
-) -> None:
+# One parsed setup item: its 1-based position in the list, its ``on`` scope
+# name, the targets that scope renders for, its command key and its args.
+_ParsedItem = tuple[int, str, frozenset[SetupTarget], str, SetupArgs]
+
+
+def _check_cross_scope_export_refs(parsed: list[_ParsedItem]) -> None:
     """Reject an export reading a variable exported earlier only where it doesn't run.
 
     For each target, walk the ``export`` entries in the order they are emitted
@@ -174,17 +177,20 @@ def _check_cross_scope_export_refs(
     renders for the target and references ``$X`` / ``${X}`` raises when ``X``
     was exported earlier only by entries that do not render for the target: on
     that target the reference would expand to whatever the shell already holds
-    for ``X`` (from the node, or from an earlier non-export item), or to empty,
-    with no error. A reference to the entry's own key
-    (``P = "/b:${P}"``) is exempt, since it extends each target's own value;
-    other references in the same value are still checked. Both targets are
-    checked on every call, so whether a config raises does not depend on which
-    target is being rendered.
+    for ``X`` (from the node, or from an earlier non-export item), or, unless
+    an earlier setup item enables ``set -u``, to empty, with no error. The
+    message names items by position, scope and the referencing key, and quotes
+    only the reference itself, never an exported value, so another entry's
+    secret in the same table is not printed. A reference to the entry's own
+    key (``P = "/b:${P}"``) is exempt, since it extends whatever value that key
+    already has on each target; other references in the same value are still
+    checked. Both targets are checked on every call, so whether a config raises
+    does not depend on which target is being rendered.
     """
     for target in _SETUP_TARGETS:
         exported_here: set[str] = set()
-        exported_elsewhere: dict[str, list[SetupItem]] = {}
-        for item, targets, cmd, args in parsed:
+        exported_elsewhere: dict[str, list[str]] = {}
+        for position, scope, targets, cmd, args in parsed:
             if cmd != "export":
                 continue
             # _render_setup_item has already rejected a non-table export.
@@ -192,7 +198,9 @@ def _check_cross_scope_export_refs(
             renders_here = target in targets
             for key, value in args.items():
                 if not renders_here:
-                    exported_elsewhere.setdefault(key, []).append(item)
+                    exported_elsewhere.setdefault(key, []).append(
+                        f"#{position} (on = {scope!r})"
+                    )
                     continue
                 for match in _SAFE_VAR_REF.finditer(value):
                     ref = match.group("braced") or match.group("bare")
@@ -201,29 +209,36 @@ def _check_cross_scope_export_refs(
                         and ref in exported_elsewhere
                         and ref not in exported_here
                     ):
+                        producers = ", ".join(exported_elsewhere[ref])
                         message = (
                             f"Setup is checked for both commands. Setup item "
-                            f"{item!r} runs for {target!r} and references "
-                            f"{match.group(0)}, but before it {ref} is exported "
-                            f"only by items that do not run for {target!r}: "
-                            f"{exported_elsewhere[ref]!r}. Give the referencing "
-                            f"item the same 'on' as the item that exports "
-                            f"{ref}, or export {ref} for both."
+                            f"#{position} (on = {scope!r}, export {key}) runs "
+                            f"for {target!r} and references {match.group(0)}, "
+                            f"but before it {ref} is exported only by items "
+                            f"that do not run for {target!r}: {producers}. "
+                            f"Give the referencing item the same 'on' as the "
+                            f"item that exports {ref}, or export {ref} for both."
+                        )
+                        order = (
+                            f"whatever supplies {ref} for {target!r} comes "
+                            f"before it and those exports come after it, "
+                            f"moving the supplier too if needed and keeping "
+                            f"every moved item after the items it depends on"
                         )
                         if targets == {target}:
                             message += (
                                 f" If the node or another setup item supplies "
-                                f"{ref} for {target!r}, move the referencing "
-                                f"item above those exports instead."
+                                f"{ref} for {target!r}, reorder the list "
+                                f"instead so that {order}."
                             )
                         else:
-                            # Moving an item that also runs for the other
+                            # Reordering an item that also runs for the other
                             # target could break that target instead.
                             message += (
                                 f" If the node or another setup item supplies "
                                 f"{ref} for {target!r}, split the referencing "
-                                f"item into one copy per command and move the "
-                                f"{target!r} copy above those exports."
+                                f"item into one copy per command and reorder "
+                                f"the {target!r} copy so that {order}."
                             )
                         raise ValueError(message)
                 exported_here.add(key)
@@ -245,24 +260,31 @@ def build_setup_commands(setup: list[SetupItem], target: SetupTarget) -> list[st
     if target not in _SETUP_TARGETS:
         raise ValueError(f"Unknown setup target {target!r}: {_SETUP_TARGETS!r}")
     cmds: list[str] = []
-    parsed: list[tuple[SetupItem, frozenset[SetupTarget], str, SetupArgs]] = []
-    for item in setup:
+    parsed: list[_ParsedItem] = []
+    for position, item in enumerate(setup, start=1):
         scope = item.get(_SCOPE_KEY, "both")
+        # These two errors name the item by position (the key-count error also
+        # lists its command keys, without ``on``) and never repeat the item,
+        # so values unrelated to the error, such as another entry of an export
+        # table, are not printed.
         if not isinstance(scope, str) or scope not in _SETUP_SCOPES:
             allowed = ", ".join(repr(s) for s in _SETUP_SCOPES)
-            raise ValueError(f"'on' must be one of {allowed}: {item!r}")
+            got = repr(scope) if isinstance(scope, str) else f"a {type(scope).__name__}"
+            raise ValueError(
+                f"Setup item #{position}: 'on' must be one of {allowed}, got {got}"
+            )
         targets = _SETUP_SCOPES[scope]
         command = {k: v for k, v in item.items() if k != _SCOPE_KEY}
         # A multi-key table would silently drop all but the first command; make
         # it an explicit error instead of guessing the author's intent.
         if len(command) != 1:
             raise ValueError(
-                "Each setup item must have exactly one command key besides "
-                f"'on': {item!r}"
+                f"Setup item #{position} must have exactly one command key "
+                f"besides 'on', got {sorted(command)!r}"
             )
         cmd, args = next(iter(command.items()))
         rendered = _render_setup_item(cmd, args)
-        parsed.append((item, targets, cmd, args))
+        parsed.append((position, scope, targets, cmd, args))
         if target in targets:
             cmds.extend(rendered)
     _check_cross_scope_export_refs(parsed)
@@ -296,10 +318,11 @@ class EnvConfig(BaseModel):
     list when, for a command the entry runs for, ``VAR`` was exported earlier
     (in list order, and within one export table in table order) only by items
     that do not run for that command. A reference to the entry's own ``KEY``
-    (``PATH = "/opt/bin:${PATH}"``) never causes a rejection; other references
-    in the same value are still checked. What a non-export item
-    (``module``, ``spack``, ``source`` or another command) sets cannot be read
-    from the config, so such an item neither causes nor prevents a rejection.
+    (``PATH = "/opt/bin:${PATH}"``) extends whatever value ``KEY`` already has
+    on each command, so it never causes a rejection; other references in the
+    same value are still checked. What a non-export item (``module``,
+    ``spack``, ``source`` or another command) sets cannot be read from the
+    config, so such an item neither causes nor prevents a rejection.
 
     ``extra="forbid"`` makes a removed bucket key (the former ``modules`` /
     ``spack`` / ``exports`` fields) fail loudly rather than be silently dropped

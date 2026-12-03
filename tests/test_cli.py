@@ -363,7 +363,10 @@ def test_invalid_setup_fails_before_ssh_or_run_creation(
         result = cli_runner.invoke(app, argv)
 
     assert result.exit_code == 1
-    assert "Error: invalid [env].setup: 'on' must be one of" in result.stdout
+    assert (
+        "Error: invalid [env].setup: Setup item #1: 'on' must be one of"
+        in result.stdout
+    )
     _assert_no_traceback(result)
     assert not (temp_dir / ".crewster").exists()
 
@@ -372,17 +375,25 @@ def test_invalid_setup_fails_before_ssh_or_run_creation(
 def test_schema_invalid_config_reported_without_traceback(
     cli_runner, temp_dir, monkeypatch, argv
 ):
-    """A value the config schema rejects (a boolean `on`) is reported by config
-    loading as an error with exit 1, both for a command that renders setup and
-    for one that does not."""
+    """A value the config schema rejects (a boolean `on`, a non-string export
+    value) is reported by config loading as an error with exit 1, both for a
+    command that renders setup and for one that does not, without echoing the
+    values of the offending table."""
     monkeypatch.chdir(temp_dir)
     (temp_dir / "crewster.toml").write_text(
         "[cluster]\nhost = 'test'\nworkdir = '/remote/proj'\n"
-        "[env]\nsetup = [{module = 'gcc', on = true}]\n"
+        "[env]\nsetup = [\n"
+        "  {module = 'gcc', on = true},\n"
+        "  {export = {TOKEN = 's3cret', N = 1}},\n"
+        "]\n"
     )
     result = cli_runner.invoke(app, argv)
     assert result.exit_code == 1
     assert "Error: invalid config" in result.stdout
+    assert "setup.0.on" in result.stdout
+    assert "setup.1.export" in result.stdout
+    assert "setup.0.on.str: Input should be a valid string" in result.stdout
+    assert "s3cret" not in result.stdout
     _assert_no_traceback(result)
 
 

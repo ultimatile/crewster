@@ -19,6 +19,13 @@ from crewster.config import (
 )
 
 
+def _setup_error(config: EnvConfig, target: str) -> str:
+    """The message of the ValueError rendering ``config`` for ``target`` raises."""
+    with pytest.raises(ValueError) as excinfo:
+        config.get_setup_commands(target)  # pyright: ignore[reportArgumentType]
+    return str(excinfo.value)
+
+
 class TestDqShellValueValidator:
     """The shared validator guarding double-quoted shell contexts
     (`export KEY="..."`, `cd "..."`)."""
@@ -287,6 +294,24 @@ class TestSetupScope:
         with pytest.raises(ValueError, match="Unknown setup target 'submit'"):
             build_setup_commands([{"module": "gcc/14"}], "submit")  # pyright: ignore[reportArgumentType]
 
+    @pytest.mark.parametrize(
+        ("item", "detail"),
+        [
+            ({"export": {"TOKEN": "s3cret"}, "on": "jobs"}, "got 'jobs'"),
+            ({"export": {"TOKEN": "s3cret"}, "on": ["job"]}, "got a list"),
+            (
+                {"export": {"TOKEN": "s3cret"}, "module": "x", "on": "job"},
+                "got ['export', 'module']",
+            ),
+        ],
+    )
+    def test_item_errors_do_not_print_other_entries(self, item, detail):
+        config = EnvConfig(setup=[{"module": "gcc/14"}, item])
+        message = _setup_error(config, "job")
+        assert message.startswith("Setup item #2")
+        assert detail in message
+        assert "s3cret" not in message
+
     def test_on_key_position_does_not_matter(self):
         config = EnvConfig(setup=[{"on": "job", "module": "gcc/14"}])
         assert config.get_setup_commands("job") == ["module load gcc/14"]
@@ -414,37 +439,41 @@ class TestCrossScopeExportRefs:
     def test_reference_to_other_target_export_rejected(self, producer_on, ref, target):
         config = EnvConfig(
             setup=[
-                {"export": {"A": "/x"}, "on": producer_on},
+                {"export": {"A": "/x", "TOKEN": "s3cret"}, "on": producer_on},
                 {"export": {"B": f"{ref}/lib"}},
             ]
         )
         other = "exec" if producer_on == "job" else "job"
-        with pytest.raises(ValueError) as excinfo:
-            config.get_setup_commands(target)
-        message = str(excinfo.value)
-        assert f"runs for '{other}'" in message
+        message = _setup_error(config, target)
+        assert f"#2 (on = 'both', export B) runs for '{other}'" in message
         assert f"references {ref}," in message
         assert "checked for both commands" in message
-        assert "'on': '" + producer_on + "'" in message
+        assert f"#1 (on = '{producer_on}')" in message
         assert "export A for both" in message
-        # The referencing item runs for both targets, so moving it above the
-        # export could break the other target; the message suggests a split.
-        assert "move the referencing item" not in message
+        # Items are named by position, never by value.
+        assert "s3cret" not in message and "/x" not in message
+        # The referencing item runs for both targets, so reordering it as a
+        # whole could break the other target; the message suggests splitting it
+        # and reordering only the copy for the failing target.
+        assert "reorder the list instead" not in message
         assert "split the referencing item into one copy per command" in message
+        assert (
+            "whatever supplies A for" in message
+            and "moving the supplier too" in message
+        )
 
-    def test_move_advice_only_for_single_scope_reference(self):
+    def test_reorder_advice_for_single_scope_reference(self):
         config = EnvConfig(
             setup=[
-                {"export": {"A": "1"}, "on": "exec"},
-                {"export": {"A": "2"}, "on": "exec"},
+                {"export": {"A": "one"}, "on": "exec"},
+                {"export": {"A": "two"}, "on": "exec"},
                 {"export": {"B": "${A}"}, "on": "job"},
             ]
         )
-        with pytest.raises(ValueError) as excinfo:
-            config.get_setup_commands("job")
-        message = str(excinfo.value)
-        assert "move the referencing item above those exports" in message
-        assert "'A': '1'" in message and "'A': '2'" in message
+        message = _setup_error(config, "job")
+        assert "reorder the list instead so that" in message
+        assert "whatever supplies A for 'job' comes before it" in message
+        assert "#1 (on = 'exec'), #2 (on = 'exec')" in message
 
     @pytest.mark.parametrize(
         "setup",

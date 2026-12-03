@@ -319,8 +319,9 @@ exports, one `$VAR` / `${VAR}` reference at a time: a reference in a
 `KEY = value` entry makes both commands reject the setup list when, for a
 command the entry runs for, `VAR` was exported earlier (in list order, and
 within one `export` table in table order) only by items that do not run for
-that command, because there the reference would silently expand to whatever
-the shell already holds for it, or to empty:
+that command, because there the reference would expand, with no error, to
+whatever the shell already holds for it, or to empty (unless an earlier setup
+item enables `set -u`):
 
 ```toml
 setup = [
@@ -336,16 +337,18 @@ or an earlier non-export item (`module`, `spack`, `source` or another command)
 supplies — such as Slurm's `SLURM_CPUS_PER_TASK` inside a job — when an earlier
 export that does not run for that command sets the variable and no earlier
 export that runs for it does. Only exports earlier in the list count, so when
-the referencing export runs only for that command, resolve that case by moving
-it above every such export. Do not move an export that runs for both commands,
-because the other command may need the variable from those exports; split it
-into one copy per command instead, and move only the copy for the command
-where the variable comes from elsewhere. A
-reference to the entry's own `KEY` (`PATH = "/opt/bin:${PATH}"`) is never
-rejected, but other references in the same value are still checked, as
-`${CUQUANTUM_ROOT}` is in the example above. What a non-export item sets cannot
-be read from the config, so such an item neither causes nor prevents a
-rejection.
+the referencing export runs only for that command, resolve that case by
+reordering the list so that whatever supplies the variable comes before the
+referencing export and every such export comes after it, moving the supplier
+too if needed and keeping every moved item after the items it depends on. Do
+not reorder an export that runs for both commands, because the other command
+may need the variable from those exports; split it into one copy per command
+instead, and reorder only the copy for the command where the variable comes
+from elsewhere, in the same way. A reference to the entry's own `KEY`
+(`PATH = "/opt/bin:${PATH}"`) is never rejected, but other references in the
+same value are still checked, as `${CUQUANTUM_ROOT}` is in the example above.
+What a non-export item sets cannot be read from the config, so such an item
+neither causes nor prevents a rejection.
 
 ### PJM Configuration
 

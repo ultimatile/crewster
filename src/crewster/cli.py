@@ -193,7 +193,14 @@ def _load_config(
     try:
         hpc_config = manager.load_config(path)
     except ValidationError as e:
-        print(f"Error: invalid config {path}:\n{e}")
+        # Location and message only: pydantic's default text repeats the input
+        # (the table's repr, shortened when long), which for an export table
+        # would print other entries' values.
+        details = "\n".join(
+            f"  {'.'.join(str(part) for part in err['loc'])}: {err['msg']}"
+            for err in e.errors(include_url=False)
+        )
+        print(f"Error: invalid config {path}:\n{details}")
         raise typer.Exit(1)
     return project_root, hpc_config
 
@@ -444,7 +451,8 @@ def exec_cmd(
         )
     job_workdir = str(Path(remote_workdir) / cwd_relative)
 
-    # Build script: set -e → cd → env setup (items whose scope includes exec) → user command
+    # Build script: set -e → cd → env setup (items whose scope includes exec)
+    # → user command
     import shlex
 
     lines = [
