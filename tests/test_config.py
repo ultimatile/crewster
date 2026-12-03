@@ -473,6 +473,7 @@ class TestCrossScopeExportRefs:
         message = _setup_error(config, "job")
         assert "reorder the list instead so that" in message
         assert "whatever supplies A for 'job' comes before it" in message
+        assert "splitting an export table into one item per entry" in message
         assert "#1 (on = 'exec'), #2 (on = 'exec')" in message
 
     @pytest.mark.parametrize(

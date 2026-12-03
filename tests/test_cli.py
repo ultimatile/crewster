@@ -390,10 +390,24 @@ def test_schema_invalid_config_reported_without_traceback(
     result = cli_runner.invoke(app, argv)
     assert result.exit_code == 1
     assert "Error: invalid config" in result.stdout
+    assert "(EnvConfig):" in result.stdout
     assert "setup.0.on" in result.stdout
     assert "setup.1.export" in result.stdout
     assert "setup.0.on.str: Input should be a valid string" in result.stdout
     assert "s3cret" not in result.stdout
+    _assert_no_traceback(result)
+
+
+def test_render_time_setup_error_does_not_block_commands_that_skip_setup(
+    cli_runner, temp_dir, monkeypatch
+):
+    """[env].setup is validated when it is rendered, so a setup error that the
+    schema accepts (``on = "jobs"``) does not stop a command that never renders
+    setup, such as ``list``."""
+    monkeypatch.chdir(temp_dir)
+    (temp_dir / "crewster.toml").write_text(_INVALID_SETUP_TOML)
+    result = cli_runner.invoke(app, ["list"])
+    assert result.exit_code == 0, result.stdout
     _assert_no_traceback(result)
 
 

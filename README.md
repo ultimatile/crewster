@@ -340,15 +340,16 @@ export that runs for it does. Only exports earlier in the list count, so when
 the referencing export runs only for that command, resolve that case by
 reordering the list so that whatever supplies the variable comes before the
 referencing export and every such export comes after it, moving the supplier
-too if needed and keeping every moved item after the items it depends on. Do
-not reorder an export that runs for both commands, because the other command
-may need the variable from those exports; split it into one copy per command
-instead, and reorder only the copy for the command where the variable comes
-from elsewhere, in the same way. A reference to the entry's own `KEY`
-(`PATH = "/opt/bin:${PATH}"`) is never rejected, but other references in the
-same value are still checked, as `${CUQUANTUM_ROOT}` is in the example above.
-What a non-export item sets cannot be read from the config, so such an item
-neither causes nor prevents a rejection.
+too if needed, splitting an `export` table into one item per entry if its
+entries need different positions, and keeping every moved item after the
+items it depends on. Do not reorder an export that runs for both commands,
+because the other command may need the variable from those exports; split it
+into one copy per command instead, and reorder only the copy for the command
+where the variable comes from elsewhere, in the same way. A reference to the
+entry's own `KEY` (`PATH = "/opt/bin:${PATH}"`) is never rejected, but other
+references in the same value are still checked, as `${CUQUANTUM_ROOT}` is in
+the example above. What a non-export item sets cannot be read from the config,
+so such an item neither causes nor prevents a rejection by this check.
 
 ### PJM Configuration
 

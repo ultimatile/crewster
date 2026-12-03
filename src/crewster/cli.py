@@ -200,7 +200,9 @@ def _load_config(
             f"  {'.'.join(str(part) for part in err['loc'])}: {err['msg']}"
             for err in e.errors(include_url=False)
         )
-        print(f"Error: invalid config {path}:\n{details}")
+        # e.title names the model (e.g. PjmConfig), which identifies the TOML
+        # section when the location alone (e.g. submit_options) is ambiguous.
+        print(f"Error: invalid config {path} ({e.title}):\n{details}")
         raise typer.Exit(1)
     return project_root, hpc_config
 

@@ -222,7 +222,9 @@ def _check_cross_scope_export_refs(parsed: list[_ParsedItem]) -> None:
                         order = (
                             f"whatever supplies {ref} for {target!r} comes "
                             f"before it and those exports come after it, "
-                            f"moving the supplier too if needed and keeping "
+                            f"moving the supplier too if needed, splitting an "
+                            f"export table into one item per entry if its "
+                            f"entries need different positions, and keeping "
                             f"every moved item after the items it depends on"
                         )
                         if targets == {target}:
@@ -308,9 +310,12 @@ class EnvConfig(BaseModel):
     ``{module = "gcc/14"}``, plus an optional ``on`` key choosing where it runs:
     ``on = "job"`` renders it only into the scheduler job script
     (``crewster submit``), ``on = "exec"`` only into the login-node script of
-    ``crewster exec``, and ``on = "both"`` (the default) into both; any other
-    ``on`` value is rejected. ``on`` is reserved and cannot name a command.
-    Every item is validated for both commands.
+    ``crewster exec``, and ``on = "both"`` (the default) into both. Any other
+    ``on`` value is rejected: by ``crewster exec`` and ``crewster submit`` when
+    they render the setup list or, for a value the config schema does not
+    accept (such as ``on = true``), by every command that loads the config.
+    When the setup list is rendered, every item is validated for both
+    commands. ``on`` is reserved and cannot name a command.
 
     An item must not run where an item it depends on does not. crewster checks
     this only for exports, one ``$VAR`` / ``${VAR}`` reference at a time: a
@@ -322,7 +327,8 @@ class EnvConfig(BaseModel):
     on each command, so it never causes a rejection; other references in the
     same value are still checked. What a non-export item (``module``,
     ``spack``, ``source`` or another command) sets cannot be read from the
-    config, so such an item neither causes nor prevents a rejection.
+    config, so such an item neither causes nor prevents a rejection by this
+    check.
 
     ``extra="forbid"`` makes a removed bucket key (the former ``modules`` /
     ``spack`` / ``exports`` fields) fail loudly rather than be silently dropped
