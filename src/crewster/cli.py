@@ -601,14 +601,14 @@ def status(
     # Try as run_id first, then as job_id
     try:
         run = run_manager.load_run_meta(id)
-        job_id = run.job_id
     except FileNotFoundError:
         run = run_manager.find_run_by_job_id(id)
         job_id = id
-
-    if run and not job_id:
-        print(f"Run {run.run_id} has no job ID")
-        raise typer.Exit(1)
+    else:
+        if not run.job_id:
+            print(f"Run {run.run_id} has no job ID")
+            raise typer.Exit(1)
+        job_id = run.job_id
 
     ssh = SSHManager(host=hpc_config.cluster.host)
     job_manager = JobManager(ssh_manager=ssh, config=hpc_config)

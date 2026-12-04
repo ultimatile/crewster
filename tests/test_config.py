@@ -12,6 +12,7 @@ from crewster.config import (
     HpcConfig,
     ConfigManager,
     SetupItem,
+    SetupTarget,
     build_setup_commands,
     find_config,
     _validate_dq_shell_value,
@@ -19,10 +20,10 @@ from crewster.config import (
 )
 
 
-def _setup_error(config: EnvConfig, target: str) -> str:
+def _setup_error(config: EnvConfig, target: SetupTarget) -> str:
     """The message of the ValueError rendering ``config`` for ``target`` raises."""
     with pytest.raises(ValueError) as excinfo:
-        config.get_setup_commands(target)  # pyright: ignore[reportArgumentType]
+        config.get_setup_commands(target)
     return str(excinfo.value)
 
 
@@ -73,7 +74,7 @@ class TestClusterConfig:
 
     def test_cluster_config_missing_host_raises(self):
         with pytest.raises(Exception):
-            ClusterConfig(workdir="/scratch/user/proj")
+            ClusterConfig.model_validate({"workdir": "/scratch/user/proj"})
 
 
 class TestEnvConfig:
@@ -253,11 +254,11 @@ class TestEnvConfig:
         # The removed top-level buckets must fail loudly (extra="forbid"),
         # not be silently dropped into an empty environment.
         with pytest.raises(ValidationError):
-            EnvConfig(**{field: ["gcc/12.2.0"]})
+            EnvConfig.model_validate({field: ["gcc/12.2.0"]})
 
     def test_bare_string_item_rejected(self):
         with pytest.raises(ValidationError):
-            EnvConfig(setup=["my_setup"])
+            EnvConfig.model_validate({"setup": ["my_setup"]})
 
     def test_multi_key_item_rejected(self):
         config = EnvConfig(setup=[{"module": "gcc", "spack": "cuda"}])
@@ -308,7 +309,7 @@ class TestSetupScope:
 
     def test_unknown_target_rejected(self):
         with pytest.raises(ValueError, match="Unknown setup target 'submit'"):
-            build_setup_commands([{"module": "gcc/14"}], "submit")  # pyright: ignore[reportArgumentType]
+            build_setup_commands([{"module": "gcc/14"}], "submit")  # type: ignore
 
     @pytest.mark.parametrize(
         ("item", "detail"),
@@ -806,7 +807,10 @@ class TestFindConfig:
         (temp_dir / "crewster.toml").write_text("x")
         (temp_dir / "hpc.toml").write_text("x")
         monkeypatch.chdir(temp_dir)
-        assert find_config()[1] == "crewster.toml"
+        assert find_config() == (
+            (temp_dir / "crewster.toml").resolve(),
+            "crewster.toml",
+        )
 
     def test_find_config_nearest_dir_wins(self, temp_dir, monkeypatch):
         # A distant-ancestor crewster.toml must not shadow a nearer hpc.toml:

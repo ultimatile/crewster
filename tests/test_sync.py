@@ -23,7 +23,9 @@ def sample_config():
         cluster=ClusterConfig(host="myhpc", workdir="/scratch/user/proj"),
         env=EnvConfig(),
         sync=SyncConfig(ignore=[".git", "__pycache__"]),
-        slurm=SlurmConfig(partition="gpu", time="02:00:00", mem="32G"),
+        slurm=SlurmConfig(
+            options={"partition": "gpu", "time": "02:00:00", "mem": "32G"}
+        ),
     )
 
 
