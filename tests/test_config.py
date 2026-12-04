@@ -186,6 +186,14 @@ class TestEnvConfig:
         assert 'export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK}"' in cmds
         assert 'export FOO="bar"' in cmds
 
+    @pytest.mark.parametrize("target", SETUP_TARGETS)
+    def test_export_table_entries_render_in_written_order(self, target):
+        config = EnvConfig(setup=[{"export": {"Z": "/shared", "A": "${Z}"}}])
+        assert config.get_setup_commands(target) == [
+            'export Z="/shared"',
+            'export A="${Z}"',
+        ]
+
     def test_export_allows_simple_variable_references(self):
         # Simple `$VAR` / `${VAR}` parameter references must survive — they are
         # the intended remote-expansion use case.
