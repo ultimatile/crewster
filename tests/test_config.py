@@ -397,6 +397,18 @@ class TestSetupScope:
             ),
             pytest.param(
                 [
+                    {"export": {"CUQUANTUM_ROOT": "/opt/cuquantum"}, "on": "job"},
+                    {
+                        "export": {
+                            "LD_LIBRARY_PATH": "${LD_LIBRARY_PATH}:${CUQUANTUM_ROOT}/lib"
+                        }
+                    },
+                ],
+                r"\$\{CUQUANTUM_ROOT\}",
+                id="self-reference-first-does-not-exempt-later-references",
+            ),
+            pytest.param(
+                [
                     {"export": {"A": "/x"}, "on": "job"},
                     {"export": {"B": "${A}", "A": "/shared"}},
                 ],

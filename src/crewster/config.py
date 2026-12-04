@@ -171,7 +171,7 @@ _ParsedItem = tuple[int, str, frozenset[SetupTarget], str, SetupArgs]
 
 
 def _check_cross_scope_export_refs(parsed: list[_ParsedItem]) -> None:
-    """Check export references across targets; the error message states the rule."""
+    """Check export references across targets."""
     for target in _SETUP_TARGETS:
         exported_here: set[str] = set()
         exported_elsewhere: dict[str, list[str]] = {}
