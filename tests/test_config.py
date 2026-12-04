@@ -431,7 +431,7 @@ class TestSetupScope:
 
 
 class TestCrossScopeExportRefs:
-    """The rule ``_check_cross_scope_export_refs`` documents, from both sides."""
+    """An export that reads a variable exported only for another target."""
 
     @pytest.mark.parametrize("producer_on", ["job", "exec"])
     @pytest.mark.parametrize("ref", ["${A}", "$A"])
@@ -449,20 +449,13 @@ class TestCrossScopeExportRefs:
         assert f"references {ref}," in message
         assert "checked for both commands" in message
         assert f"#1 (on = '{producer_on}')" in message
-        assert "export A for both" in message
-        # Items are named by position, never by value.
-        assert "s3cret" not in message and "/x" not in message
-        # The referencing item runs for both targets, so reordering it as a
-        # whole could break the other target; the message suggests splitting it
-        # and reordering only the copy for the failing target.
-        assert "reorder the list instead" not in message
-        assert "split the referencing item into one copy per command" in message
         assert (
-            "whatever supplies A for" in message
-            and "moving the supplier too" in message
-        )
+            "accepted on a command when some earlier export of A also runs for "
+            "that command, or when no earlier export sets A at all"
+        ) in message
+        assert "s3cret" not in message and "/x" not in message
 
-    def test_reorder_advice_for_single_scope_reference(self):
+    def test_error_lists_every_out_of_scope_producer(self):
         config = EnvConfig(
             setup=[
                 {"export": {"A": "one"}, "on": "exec"},
@@ -471,9 +464,6 @@ class TestCrossScopeExportRefs:
             ]
         )
         message = _setup_error(config, "job")
-        assert "reorder the list instead so that" in message
-        assert "whatever supplies A for 'job' comes before it" in message
-        assert "splitting an export table into one item per entry" in message
         assert "#1 (on = 'exec'), #2 (on = 'exec')" in message
 
     @pytest.mark.parametrize(

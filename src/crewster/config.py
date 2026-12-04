@@ -25,8 +25,9 @@ SetupItem = dict[str, SetupArgs]
 SetupTarget = Literal["exec", "job"]
 _SETUP_TARGETS: tuple[SetupTarget, ...] = get_args(SetupTarget)
 
-# The reserved ``on`` key of a setup item, mapped to the targets it renders for.
-# An item without ``on`` renders for both.
+# The reserved ``on`` key of a setup item, and each of its values mapped to the
+# targets an item with that value renders for. An item without ``on`` renders
+# for both.
 _SCOPE_KEY = "on"
 _SETUP_SCOPES: dict[str, frozenset[SetupTarget]] = {
     "both": frozenset(_SETUP_TARGETS),
@@ -170,23 +171,7 @@ _ParsedItem = tuple[int, str, frozenset[SetupTarget], str, SetupArgs]
 
 
 def _check_cross_scope_export_refs(parsed: list[_ParsedItem]) -> None:
-    """Reject an export reading a variable exported earlier only where it doesn't run.
-
-    For each target, walk the ``export`` entries in the order they are emitted
-    (items in list order, entries of one table in table order). An entry that
-    renders for the target and references ``$X`` / ``${X}`` raises when ``X``
-    was exported earlier only by entries that do not render for the target: on
-    that target the reference would expand to whatever the shell already holds
-    for ``X`` (from the node, or from an earlier non-export item), or, unless
-    an earlier setup item enables ``set -u``, to empty, with no error. The
-    message names items by position, scope and the referencing key, and quotes
-    only the reference itself, never an exported value, so another entry's
-    secret in the same table is not printed. A reference to the entry's own
-    key (``P = "/b:${P}"``) is exempt, since it extends whatever value that key
-    already has on each target; other references in the same value are still
-    checked. Both targets are checked on every call, so whether a config raises
-    does not depend on which target is being rendered.
-    """
+    """Check export references across targets; the error message states the rule."""
     for target in _SETUP_TARGETS:
         exported_here: set[str] = set()
         exported_elsewhere: dict[str, list[str]] = {}
@@ -204,71 +189,37 @@ def _check_cross_scope_export_refs(parsed: list[_ParsedItem]) -> None:
                     continue
                 for match in _SAFE_VAR_REF.finditer(value):
                     ref = match.group("braced") or match.group("bare")
+                    # A self-reference (P = "/b:${P}") extends P's value on
+                    # each target, so it does not depend on the other export.
                     if (
                         ref != key
                         and ref in exported_elsewhere
                         and ref not in exported_here
                     ):
                         producers = ", ".join(exported_elsewhere[ref])
-                        message = (
+                        raise ValueError(
                             f"Setup is checked for both commands. Setup item "
                             f"#{position} (on = {scope!r}, export {key}) runs "
                             f"for {target!r} and references {match.group(0)}, "
                             f"but before it {ref} is exported only by items "
                             f"that do not run for {target!r}: {producers}. "
-                            f"Give the referencing item the same 'on' as the "
-                            f"item that exports {ref}, or export {ref} for both."
+                            f"On {target!r} the reference would read whatever "
+                            f"the shell already holds for {ref}. A reference "
+                            f"is accepted on a command when some earlier "
+                            f"export of {ref} also runs for that command, or "
+                            f"when no earlier export sets {ref} at all."
                         )
-                        order = (
-                            f"whatever supplies {ref} for {target!r} comes "
-                            f"before it and those exports come after it, "
-                            f"moving the supplier too if needed, splitting an "
-                            f"export table into one item per entry if its "
-                            f"entries need different positions, and keeping "
-                            f"every moved item after the items it depends on"
-                        )
-                        if targets == {target}:
-                            message += (
-                                f" If the node or another setup item supplies "
-                                f"{ref} for {target!r}, reorder the list "
-                                f"instead so that {order}."
-                            )
-                        else:
-                            # Reordering an item that also runs for the other
-                            # target could break that target instead.
-                            message += (
-                                f" If the node or another setup item supplies "
-                                f"{ref} for {target!r}, split the referencing "
-                                f"item into one copy per command and reorder "
-                                f"the {target!r} copy so that {order}."
-                            )
-                        raise ValueError(message)
                 exported_here.add(key)
 
 
 def build_setup_commands(setup: list[SetupItem], target: SetupTarget) -> list[str]:
-    """Build the shell commands of an ordered setup list for one target.
-
-    Each item has one command key ``{command: args}`` (see
-    ``_render_setup_item`` for the kinds) and an optional ``on`` key: ``"job"``
-    renders the item only for the job script, ``"exec"`` only for the
-    ``crewster exec`` login-node script, and ``"both"`` (the default) for both.
-    Items render in list order, so the config author controls execution order
-    directly. Every item is validated whatever ``target`` is, so a malformed
-    item fails on both commands; the list is then checked by
-    ``_check_cross_scope_export_refs``, whose docstring states which exports it
-    rejects.
-    """
+    """Build the shell commands of a setup list for ``target``, in list order."""
     if target not in _SETUP_TARGETS:
         raise ValueError(f"Unknown setup target {target!r}: {_SETUP_TARGETS!r}")
     cmds: list[str] = []
     parsed: list[_ParsedItem] = []
     for position, item in enumerate(setup, start=1):
         scope = item.get(_SCOPE_KEY, "both")
-        # These two errors name the item by position (the key-count error also
-        # lists its command keys, without ``on``) and never repeat the item,
-        # so values unrelated to the error, such as another entry of an export
-        # table, are not printed.
         if not isinstance(scope, str) or scope not in _SETUP_SCOPES:
             allowed = ", ".join(repr(s) for s in _SETUP_SCOPES)
             got = repr(scope) if isinstance(scope, str) else f"a {type(scope).__name__}"
@@ -310,26 +261,7 @@ class EnvConfig(BaseModel):
     ``{module = "gcc/14"}``, plus an optional ``on`` key choosing where it runs:
     ``on = "job"`` renders it only into the scheduler job script
     (``crewster submit``), ``on = "exec"`` only into the login-node script of
-    ``crewster exec``, and ``on = "both"`` (the default) into both. Any other
-    ``on`` value is rejected: by ``crewster exec`` and ``crewster submit`` when
-    they render the setup list or, for a value the config schema does not
-    accept (such as ``on = true``), by every command that loads the config.
-    When the setup list is rendered, every item is validated for both
-    commands. ``on`` is reserved and cannot name a command.
-
-    An item must not run where an item it depends on does not. crewster checks
-    this only for exports, one ``$VAR`` / ``${VAR}`` reference at a time: a
-    reference in a ``KEY = value`` entry makes both commands reject the setup
-    list when, for a command the entry runs for, ``VAR`` was exported earlier
-    (in list order, and within one export table in table order) only by items
-    that do not run for that command. A reference to the entry's own ``KEY``
-    (``PATH = "/opt/bin:${PATH}"``) extends whatever value ``KEY`` already has
-    on each command, so it never causes a rejection; other references in the
-    same value are still checked. What a non-export item (``module``,
-    ``spack``, ``source`` or another command) sets cannot be read from the
-    config, so such an item neither causes nor prevents a rejection by this
-    check.
-
+    ``crewster exec``, and ``on = "both"`` (the default) into both.
     ``extra="forbid"`` makes a removed bucket key (the former ``modules`` /
     ``spack`` / ``exports`` fields) fail loudly rather than be silently dropped
     — a silent drop would leave the environment unconfigured.

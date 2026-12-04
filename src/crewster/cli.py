@@ -193,9 +193,8 @@ def _load_config(
     try:
         hpc_config = manager.load_config(path)
     except ValidationError as e:
-        # Location and message only: pydantic's default text repeats the input
-        # (the table's repr, shortened when long), which for an export table
-        # would print other entries' values.
+        # Location and message only: pydantic's default text repeats the
+        # input, which can print export values.
         details = "\n".join(
             f"  {'.'.join(str(part) for part in err['loc'])}: {err['msg']}"
             for err in e.errors(include_url=False)
@@ -392,14 +391,7 @@ def sync(
 
 
 def _setup_commands_or_exit(hpc_config: HpcConfig, target: SetupTarget) -> list[str]:
-    """Render ``[env].setup`` for ``target``, or print the config error and exit 1.
-
-    Meant to run before any SSH round trip or local run-directory creation,
-    so a ``ValueError`` from rendering the setup list (a bad ``on`` value, a
-    malformed item, a cross-scope export) is reported as one line instead of a
-    traceback. A value the config schema itself rejects, such as a boolean
-    ``on``, is reported earlier, by ``_load_config``.
-    """
+    """Render ``[env].setup`` for ``target``, or print the config error and exit 1."""
     try:
         return hpc_config.env.get_setup_commands(target)
     except ValueError as e:
