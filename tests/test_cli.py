@@ -156,49 +156,60 @@ options = [["-L", "node=1"]]
     assert 'scheduler = "slurm"' not in content
 
 
+_EXTRA = "Extra inputs are not permitted"
+
+
 @pytest.mark.parametrize(
-    ("extra", "loc"),
+    ("body", "expected", "absent"),
     [
-        ('[custom]\nnote = "x"\n', "custom"),
-        ('[slurm]\npartition = "gpu"\n', "slurm.partition"),
+        # Unknown keys in the part of the template that init keeps.
+        (
+            (_CLUSTER_TOML + '[custom]\nnote = "x"\n').encode(),
+            [f"  custom: {_EXTRA}"],
+            [],
+        ),
+        (
+            (_CLUSTER_TOML + '[slurm]\npartition = "gpu"\n').encode(),
+            [f"  slurm.partition: {_EXTRA}"],
+            [],
+        ),
+        # A bare unknown key is reported as unknown, not also as a non-table.
+        (("foo = 1\n" + _CLUSTER_TOML).encode(), [f"  foo: {_EXTRA}"], ["not a table"]),
+        # Sections that are not tables, alone and together with an unknown key.
+        (b'cluster = "myhpc"\n', ["  cluster: not a table"], []),
+        (b'[[slurm]]\npartition = "gpu"\n', ["  slurm: not a table"], []),
+        (
+            b'sync = 1\n[custom]\nnote = "x"\n',
+            [f"  custom: {_EXTRA}", "  sync: not a table"],
+            [],
+        ),
+        # Templates that cannot be read; None makes the template a directory.
+        (b"[cluster]\nhost = \n", ["line 2"], []),
+        (b"\xff", ["utf-8"], []),
+        (None, ["Errno"], []),
     ],
 )
-def test_init_xdg_rejects_unknown_keys(cli_runner, temp_dir, monkeypatch, extra, loc):
-    """An unknown section or a stray key in the part of the XDG template that
-    ``init`` keeps stops it before ``crewster.toml`` is written, naming the
-    XDG file that holds the key."""
+def test_init_xdg_rejects_bad_template(
+    cli_runner, temp_dir, monkeypatch, body, expected, absent
+):
+    """A template that cannot be opened, is not UTF-8 or valid TOML, or keeps
+    an unknown key or a section that is not a table stops ``init`` before
+    ``crewster.toml`` is written, with one error naming the XDG file and every
+    problem, and no traceback."""
     monkeypatch.chdir(temp_dir)
-    user_cfg = _write_xdg(temp_dir, monkeypatch, _CLUSTER_TOML + extra)
+    user_cfg = _write_xdg(temp_dir, monkeypatch, "")
+    if body is None:
+        user_cfg.unlink()
+        user_cfg.mkdir()
+    else:
+        user_cfg.write_bytes(body)
     result = cli_runner.invoke(app, ["init"])
     assert result.exit_code == 1
     assert f"Error: invalid config {user_cfg}:" in result.output
-    assert f"  {loc}: not a crewster config key" in result.output
-    assert not (temp_dir / "crewster.toml").exists()
-    _assert_no_traceback(result)
-
-
-@pytest.mark.parametrize(
-    ("body", "message"),
-    [
-        (b"[cluster]\nhost = \n", "Error: invalid config"),
-        (b"\xff", "Error: invalid config"),
-        (b'cluster = "myhpc"\n', "[cluster] is not a table"),
-        (b'[[slurm]]\npartition = "gpu"\n', "[slurm] is not a table"),
-    ],
-)
-def test_init_xdg_rejects_malformed_template(
-    cli_runner, temp_dir, monkeypatch, body, message
-):
-    """An XDG template that is not valid UTF-8 TOML, or that has a section
-    which is not a table, stops ``init`` with an error naming the XDG file
-    instead of a traceback."""
-    monkeypatch.chdir(temp_dir)
-    user_cfg = _write_xdg(temp_dir, monkeypatch, "")
-    user_cfg.write_bytes(body)
-    result = cli_runner.invoke(app, ["init"])
-    assert result.exit_code == 1
-    assert str(user_cfg) in result.output
-    assert message in result.output
+    for text in expected:
+        assert text in result.output
+    for text in absent:
+        assert text not in result.output
     assert not (temp_dir / "crewster.toml").exists()
     _assert_no_traceback(result)
 
@@ -438,14 +449,16 @@ def test_schema_error_leaves_stdout_empty(temp_dir, capsys):
 
 
 def _config_load_failure(
-    cli_runner, temp_dir, monkeypatch, body: str | bytes, argv
+    cli_runner, temp_dir, monkeypatch, body: str | bytes | None, argv
 ) -> str:
-    """Run ``argv`` against a crewster.toml holding ``body``, check that config
-    loading reports it as an error with exit 1 and no traceback, and return
-    the output."""
+    """Run ``argv`` against a crewster.toml holding ``body`` (a directory for
+    ``None``), check that config loading reports it as an error with exit 1
+    and no traceback, and return the output."""
     monkeypatch.chdir(temp_dir)
     config_path = temp_dir / "crewster.toml"
-    if isinstance(body, bytes):
+    if body is None:
+        config_path.mkdir()
+    elif isinstance(body, bytes):
         config_path.write_bytes(body)
     else:
         config_path.write_text(body)
@@ -502,6 +515,7 @@ def test_unknown_config_key_reported_without_traceback(
     [
         ("[cluster]\nhost = \n", "line 2"),  # not valid TOML
         (b"\xff", "utf-8"),  # not UTF-8
+        (None, "Errno"),  # cannot be read
         ("[env]\nsetup = []\n", "  cluster: Field required"),  # no [cluster]
     ],
 )

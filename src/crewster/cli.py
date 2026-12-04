@@ -156,6 +156,11 @@ def _expand_user_path(path: Path, label: str) -> Path:
         raise typer.Exit(1) from None
 
 
+# Reading a config file raises one of these when the file cannot be opened, is
+# not UTF-8, or is not valid TOML.
+_CONFIG_READ_ERRORS = (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError)
+
+
 def _exit_invalid_config(path: Path, detail: str | list[str]) -> NoReturn:
     """Report that the config file at ``path`` cannot be used, and exit 1.
 
@@ -212,7 +217,7 @@ def _load_config(
         project_root = path.resolve().parent
     try:
         hpc_config = manager.load_config(path)
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
+    except _CONFIG_READ_ERRORS as e:
         _exit_invalid_config(path, str(e))
     except ValidationError as e:
         # Location and message only: pydantic's default text repeats the
@@ -266,33 +271,37 @@ def _apply_xdg_with_filter(src: Path, dst: Path, scheduler: SchedulerChoice) -> 
     consistent with ``--scheduler``, and forces ``cluster.scheduler`` to the
     active value. The source file itself is not modified.
 
-    A source that is not valid UTF-8 TOML, or, in what is left after that
-    filter, an unknown section or key or a section that is not a table, stops
-    ``init`` with exit 1 before ``dst`` is created, with an error naming the
-    XDG file, the one that needs editing. Loading would reject each of these.
-    Other schema errors, such as a missing ``cluster.workdir``, are left to
-    load time, so a partial template is still written.
+    ``init`` stops with exit 1 before ``dst`` is created when the source cannot
+    be opened, is not UTF-8, or is not valid TOML, or when what is left after
+    that filter has any unknown section or key or any section that is not a
+    table. One error names the XDG file, the one that needs editing, and lists
+    every such problem. Loading would reject each of these. Other schema
+    errors, such as a missing ``cluster.workdir``, are left to load time, so a
+    partial template is still written.
 
     The destination inherits the source's permission bits so a restrictive
     XDG mode (e.g. ``0o600`` for a file carrying ``env`` export secrets) is
     not silently relaxed to the umask default.
     """
-    with open(src, "rb") as f:
-        try:
+    try:
+        with open(src, "rb") as f:
             data = tomllib.load(f)
-        except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
-            _exit_invalid_config(src, str(e))
+    except _CONFIG_READ_ERRORS as e:
+        _exit_invalid_config(src, str(e))
     inactive = "pjm" if scheduler is SchedulerChoice.slurm else "slurm"
     data.pop(inactive, None)
-    if unknown := unknown_config_keys(data):
-        _exit_invalid_config(
-            src, [f"{loc}: not a crewster config key" for loc in unknown]
-        )
-    # Every key left names a known section. One that is not a table hides its
-    # keys from the check above, so it is rejected here.
-    for name, section in data.items():
-        if not isinstance(section, dict):
-            _exit_invalid_config(src, f"[{name}] is not a table")
+    problems = [
+        f"{loc}: Extra inputs are not permitted" for loc in unknown_config_keys(data)
+    ]
+    # A known section that is not a table hides its keys from
+    # unknown_config_keys, so it is reported as well.
+    problems += [
+        f"{name}: not a table"
+        for name, section in data.items()
+        if name in HpcConfig.model_fields and not isinstance(section, dict)
+    ]
+    if problems:
+        _exit_invalid_config(src, problems)
     data.setdefault("cluster", {})["scheduler"] = scheduler.value
     src_mode = os.stat(src).st_mode & 0o777
     # ``os.open`` with the source mode avoids the exposure window where
