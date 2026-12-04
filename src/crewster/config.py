@@ -409,7 +409,7 @@ def find_config(
 
 def unknown_config_keys(data: dict[str, Any]) -> list[tuple[str, str]]:
     """Return ``(location, message)`` for every unknown section in ``data``,
-    and for every unknown key in a section that is a table. The location is
+    and for every unknown key in a known section that is a table. The location is
     dotted and the message is pydantic's, as config loading reports them.
 
     Only keys the schema does not declare are reported. A missing required

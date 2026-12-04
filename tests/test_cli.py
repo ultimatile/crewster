@@ -224,13 +224,22 @@ def _init_from_xdg(cli_runner, temp_dir, monkeypatch, body: str, *args: str) -> 
     return (temp_dir / "crewster.toml").read_text()
 
 
-def test_init_xdg_partial_template_is_written(cli_runner, temp_dir, monkeypatch):
-    """A missing field does not stop ``init``: a template without
-    ``workdir`` is still written, to be completed per project."""
-    written = _init_from_xdg(
-        cli_runner, temp_dir, monkeypatch, '[cluster]\nhost = "myhpc"\n'
-    )
-    assert 'host = "myhpc"' in written
+@pytest.mark.parametrize(
+    ("body", "kept"),
+    [
+        # A missing field: the template is completed per project.
+        ('[cluster]\nhost = "myhpc"\n', 'host = "myhpc"'),
+        # A known field of the wrong type: left for loading to reject.
+        (CLUSTER_TOML + "[env]\nsetup = true\n", "setup = true"),
+    ],
+)
+def test_init_xdg_leaves_other_schema_errors_to_load(
+    cli_runner, temp_dir, monkeypatch, body, kept
+):
+    """Among schema errors, only unknown keys and non-table sections stop
+    ``init``; any other is written as is."""
+    written = _init_from_xdg(cli_runner, temp_dir, monkeypatch, body)
+    assert kept in written
 
 
 def test_init_xdg_ignores_stray_key_in_inactive_scheduler(
