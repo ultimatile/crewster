@@ -67,6 +67,10 @@ def test_init_scheduler_rejects_unknown_value(cli_runner, temp_dir, monkeypatch)
     assert result.exit_code != 0
 
 
+# A [cluster] table with its required fields, for configs testing other keys.
+_CLUSTER_TOML = "[cluster]\nhost = 'test'\nworkdir = '/remote/proj'\n"
+
+
 def _write_xdg(temp_dir, monkeypatch, body: str) -> Path:
     """Place ``body`` at ``$XDG_CONFIG_HOME/crewster/config.toml`` and return it."""
     xdg = temp_dir / "xdg"
@@ -160,14 +164,11 @@ options = [["-L", "node=1"]]
     ],
 )
 def test_init_xdg_rejects_unknown_keys(cli_runner, temp_dir, monkeypatch, extra, loc):
-    """An unknown section or a stray key in the XDG template stops ``init``
-    before ``crewster.toml`` is written, naming the XDG file that holds it."""
+    """An unknown section or a stray key in the part of the XDG template that
+    ``init`` keeps stops it before ``crewster.toml`` is written, naming the
+    XDG file that holds the key."""
     monkeypatch.chdir(temp_dir)
-    user_cfg = _write_xdg(
-        temp_dir,
-        monkeypatch,
-        '[cluster]\nhost = "myhpc"\nworkdir = "/scratch/me"\n' + extra,
-    )
+    user_cfg = _write_xdg(temp_dir, monkeypatch, _CLUSTER_TOML + extra)
     result = cli_runner.invoke(app, ["init"])
     assert result.exit_code == 1
     assert f"Error: unknown keys in {user_cfg}:" in result.output
@@ -192,11 +193,7 @@ def test_init_xdg_ignores_stray_key_in_inactive_scheduler(
     """The inactive scheduler's section is dropped before the check, so a
     stray key there does not stop ``init``."""
     monkeypatch.chdir(temp_dir)
-    _write_xdg(
-        temp_dir,
-        monkeypatch,
-        '[cluster]\nhost = "myhpc"\nworkdir = "/scratch/me"\n[pjm]\nrscgrp = "small"\n',
-    )
+    _write_xdg(temp_dir, monkeypatch, _CLUSTER_TOML + '[pjm]\nrscgrp = "small"\n')
     result = cli_runner.invoke(app, ["init", "--scheduler", "slurm"])
     assert result.exit_code == 0
     assert "[pjm" not in (temp_dir / "crewster.toml").read_text()
@@ -331,8 +328,7 @@ def test_exec_skips_job_scoped_setup(cli_runner, temp_dir, monkeypatch):
     in the order set -e → cd → setup → user command."""
     monkeypatch.chdir(temp_dir)
     (temp_dir / "crewster.toml").write_text(
-        "[cluster]\nhost = 'test'\nworkdir = '/remote/proj'\n"
-        "[env]\nsetup = [\n"
+        _CLUSTER_TOML + "[env]\nsetup = [\n"
         "  {module = 'jobonly', on = 'job'},\n"
         "  {module = 'execonly', on = 'exec'},\n"
         "  {module = 'shared'},\n"
@@ -407,15 +403,25 @@ def test_setup_error_leaves_stdout_empty(capsys):
 
 def test_schema_error_leaves_stdout_empty(temp_dir, capsys):
     path = temp_dir / "crewster.toml"
-    path.write_text(
-        "[cluster]\nhost = 'test'\nworkdir = '/remote/proj'\n"
-        "[env]\nsetup = [{module = 'gcc', on = true}]\n"
-    )
+    path.write_text(_CLUSTER_TOML + "[env]\nsetup = [{module = 'gcc', on = true}]\n")
     with pytest.raises(typer.Exit):
         cli._load_config(path, None)
     out, err = capsys.readouterr()
     assert out == ""
     assert "Error: invalid config" in err
+
+
+def _config_load_failure(cli_runner, temp_dir, monkeypatch, body: str, argv) -> str:
+    """Run ``argv`` against a crewster.toml holding ``body``, check that config
+    loading reports it as an error with exit 1 and no traceback, and return
+    the output."""
+    monkeypatch.chdir(temp_dir)
+    (temp_dir / "crewster.toml").write_text(body)
+    result = cli_runner.invoke(app, argv)
+    assert result.exit_code == 1
+    assert "Error: invalid config" in result.output
+    _assert_no_traceback(result)
+    return result.output
 
 
 @pytest.mark.parametrize("argv", [["exec", "hostname"], ["status", "123"]])
@@ -426,22 +432,20 @@ def test_schema_invalid_config_reported_without_traceback(
     value) is reported by config loading as an error with exit 1, both for a
     command that renders setup and for one that does not, without echoing the
     values of the offending table."""
-    monkeypatch.chdir(temp_dir)
-    (temp_dir / "crewster.toml").write_text(
-        "[cluster]\nhost = 'test'\nworkdir = '/remote/proj'\n"
-        "[env]\nsetup = [\n"
+    output = _config_load_failure(
+        cli_runner,
+        temp_dir,
+        monkeypatch,
+        _CLUSTER_TOML + "[env]\nsetup = [\n"
         "  {module = 'gcc', on = true},\n"
         "  {export = {TOKEN = 's3cret', N = 1}},\n"
-        "]\n"
+        "]\n",
+        argv,
     )
-    result = cli_runner.invoke(app, argv)
-    assert result.exit_code == 1
-    assert "Error: invalid config" in result.output
-    assert "  env.setup.0.on" in result.output
-    assert "  env.setup.1.export" in result.output
-    assert "  env.setup.0.on.str: Input should be a valid string" in result.output
-    assert "s3cret" not in result.output
-    _assert_no_traceback(result)
+    assert "  env.setup.0.on" in output
+    assert "  env.setup.1.export" in output
+    assert "  env.setup.0.on.str: Input should be a valid string" in output
+    assert "s3cret" not in output
 
 
 def test_unknown_config_key_reported_without_traceback(
@@ -449,29 +453,25 @@ def test_unknown_config_key_reported_without_traceback(
 ):
     """A misspelled key fails config loading at its location, and the value
     of a stray key is not echoed."""
-    monkeypatch.chdir(temp_dir)
-    (temp_dir / "crewster.toml").write_text(
-        "[cluster]\nhost = 'test'\nworkdir = '/remote/proj'\n"
-        "shceduler = 'pjm'\ntoken = 'SECRETVAL'\n"
+    output = _config_load_failure(
+        cli_runner,
+        temp_dir,
+        monkeypatch,
+        _CLUSTER_TOML + "shceduler = 'pjm'\ntoken = 'SECRETVAL'\n",
+        ["list"],
     )
-    result = cli_runner.invoke(app, ["list"])
-    assert result.exit_code == 1
-    assert "Error: invalid config" in result.output
-    assert "  cluster.shceduler: Extra inputs are not permitted" in result.output
-    assert "  cluster.token: Extra inputs are not permitted" in result.output
-    assert "SECRETVAL" not in result.output
-    _assert_no_traceback(result)
+    assert "  cluster.shceduler: Extra inputs are not permitted" in output
+    assert "  cluster.token: Extra inputs are not permitted" in output
+    assert "SECRETVAL" not in output
 
 
 def test_missing_cluster_section_reported_without_traceback(
     cli_runner, temp_dir, monkeypatch
 ):
-    monkeypatch.chdir(temp_dir)
-    (temp_dir / "crewster.toml").write_text("[env]\nsetup = []\n")
-    result = cli_runner.invoke(app, ["list"])
-    assert result.exit_code == 1
-    assert "  cluster: Field required" in result.output
-    _assert_no_traceback(result)
+    output = _config_load_failure(
+        cli_runner, temp_dir, monkeypatch, "[env]\nsetup = []\n", ["list"]
+    )
+    assert "  cluster: Field required" in output
 
 
 def test_render_time_setup_error_does_not_block_commands_that_skip_setup(

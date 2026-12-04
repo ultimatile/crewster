@@ -367,9 +367,10 @@ class HpcConfig(BaseModel):
     This model and every section model forbid extra keys, so an unknown
     section or a misspelled or outdated field fails validation instead of
     being dropped. A dropped key would run the job with a configuration other
-    than the one written. The free-form maps — ``slurm.options`` and the
-    command keys of ``env.setup`` items — are values, not fields, and stay
-    open.
+    than the one written. Tables held as values rather than fields —
+    ``slurm.options`` and each ``env.setup`` item, its ``export`` table
+    included — have no fixed set of keys, so this check does not apply to
+    them.
     """
 
     model_config = ConfigDict(extra="forbid")

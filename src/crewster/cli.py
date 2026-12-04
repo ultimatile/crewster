@@ -82,8 +82,8 @@ ProjectDirOption = Annotated[
 def _warn_legacy(message: str) -> None:
     """Print a yellow deprecation warning to stderr.
 
-    Used only for the implicit legacy config paths (``$HPC_CONFIG`` and
-    ``hpc.toml`` discovery); the read-only fallback they support is removed by
+    Used only for the legacy config paths (``$HPC_CONFIG`` and ``hpc.toml``
+    discovery); the read-only fallback they support is removed by
     v1.0.
     """
     print(f"\033[33mWarning: {message}\033[0m", file=sys.stderr)
@@ -201,7 +201,8 @@ def _load_config(
     except ValidationError as e:
         # Location and message only: pydantic's default text repeats the
         # input, which can print export values. The whole document is one
-        # HpcConfig, so each location starts with its TOML section.
+        # HpcConfig, so each location starts at the top of the file, such as
+        # ``slurm.partition``.
         details = "\n".join(
             f"  {'.'.join(str(part) for part in err['loc'])}: {err['msg']}"
             for err in e.errors(include_url=False)
