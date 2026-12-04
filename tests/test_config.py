@@ -10,14 +10,20 @@ from crewster.config import (
     SlurmConfig,
     PjmConfig,
     HpcConfig,
+    SyncConfig,
     ConfigManager,
     SetupItem,
     SetupTarget,
     build_setup_commands,
     find_config,
+    unknown_config_keys,
     _validate_dq_shell_value,
     _SETUP_TARGETS as SETUP_TARGETS,
 )
+
+
+# A [cluster] table with its required fields, for configs testing other keys.
+_CLUSTER = "[cluster]\nhost = 'h'\nworkdir = '/w'\n"
 
 
 def _setup_error(config: EnvConfig, target: SetupTarget) -> str:
@@ -644,6 +650,47 @@ class TestHpcConfig:
         assert config.cluster.host == "myhpc"
         assert config.slurm.options["partition"] == "gpu"
 
+    def test_hpc_config_env_defaults_to_empty(self):
+        config = HpcConfig.model_validate({"cluster": {"host": "h", "workdir": "/w"}})
+        assert config.env.setup == []
+
+
+@pytest.mark.parametrize(
+    ("model", "valid"),
+    [
+        (ClusterConfig, {"host": "h", "workdir": "/w"}),
+        (EnvConfig, {}),
+        (SyncConfig, {}),
+        (SlurmConfig, {}),
+        (PjmConfig, {}),
+        (HpcConfig, {"cluster": {"host": "h", "workdir": "/w"}}),
+    ],
+)
+def test_config_models_forbid_extra_keys(model, valid):
+    """Every config model rejects an undeclared key, independent of the
+    loader."""
+    with pytest.raises(ValidationError) as excinfo:
+        model.model_validate({**valid, "stray": 1})
+    assert [(e["loc"], e["type"]) for e in excinfo.value.errors()] == [
+        (("stray",), "extra_forbidden")
+    ]
+
+
+class TestUnknownConfigKeys:
+    def test_reports_only_unknown_keys_among_other_errors(self):
+        """Unknown keys are reported even when the data also has a missing
+        field and an invalid value, and those other errors are left out."""
+        data = {
+            "cluster": {"host": "h", "scheduler": "slurm"},
+            "env": {"setup": [{"module": "g", "on": True}]},
+            "slurm": {"partition": "gpu", "options": {"x": "y"}},
+            "custom": {"a": 1},
+        }
+        assert sorted(unknown_config_keys(data)) == ["custom", "slurm.partition"]
+
+    def test_partial_template_has_no_unknown_keys(self):
+        assert unknown_config_keys({"cluster": {"host": "h"}}) == []
+
 
 class TestConfigManager:
     def test_load_config_from_toml(self, temp_dir):
@@ -712,6 +759,82 @@ partition = "gpu"
 
         assert config.slurm.submit_options == ["--export=ALL"]
         assert config.slurm.options["partition"] == "gpu"
+
+    @pytest.mark.parametrize(
+        ("body", "loc"),
+        [
+            (_CLUSTER + "shceduler = 'pjm'\n", ("cluster", "shceduler")),
+            (_CLUSTER + "[sync]\nignroe = ['.git']\n", ("sync", "ignroe")),
+            (_CLUSTER + "[slurm]\npartition = 'gpu'\n", ("slurm", "partition")),
+            (_CLUSTER + "[pjm]\nrscgrp = 'small'\n", ("pjm", "rscgrp")),
+            (_CLUSTER + "[env]\nmodules = ['gcc']\n", ("env", "modules")),
+            (_CLUSTER + "[sync.foo]\nbar = 1\n", ("sync", "foo")),
+            (_CLUSTER + "[custom]\nnote = 'x'\n", ("custom",)),
+        ],
+    )
+    def test_load_config_rejects_unknown_key(self, temp_dir, body, loc):
+        """An unknown key in any section, a stray subtable, and an unknown
+        top-level section each fail at their own location instead of being
+        dropped."""
+        config_path = temp_dir / "crewster.toml"
+        config_path.write_text(body)
+        with pytest.raises(ValidationError) as excinfo:
+            ConfigManager().load_config(config_path)
+        errors = excinfo.value.errors()
+        assert [(e["loc"], e["type"]) for e in errors] == [(loc, "extra_forbidden")]
+
+    def test_load_config_rejects_bare_top_level_key(self, temp_dir):
+        config_path = temp_dir / "crewster.toml"
+        config_path.write_text("scheduler = 'pjm'\n" + _CLUSTER)
+        with pytest.raises(ValidationError) as excinfo:
+            ConfigManager().load_config(config_path)
+        assert [(e["loc"], e["type"]) for e in excinfo.value.errors()] == [
+            (("scheduler",), "extra_forbidden")
+        ]
+
+    def test_load_config_rejects_legacy_slurm_top_level_keys(self, temp_dir):
+        """The pre-``options`` [slurm] layout fails on every key it moved."""
+        config_path = temp_dir / "crewster.toml"
+        config_path.write_text(
+            _CLUSTER
+            + "[slurm]\npartition = 'gpu'\ntime = '02:00:00'\nmem = '32G'\ngpus = 1\n"
+        )
+        with pytest.raises(ValidationError) as excinfo:
+            ConfigManager().load_config(config_path)
+        assert {e["loc"] for e in excinfo.value.errors()} == {
+            ("slurm", "partition"),
+            ("slurm", "time"),
+            ("slurm", "mem"),
+            ("slurm", "gpus"),
+        }
+
+    def test_load_config_keeps_free_form_maps_open(self, temp_dir):
+        """``slurm.options`` keys and ``env.setup`` command keys are values,
+        not fields, so arbitrary names still load."""
+        config_path = temp_dir / "crewster.toml"
+        config_path.write_text(
+            _CLUSTER + "[env]\nsetup = [{mycmd = ['--flag']}]\n"
+            "[slurm.options]\nmail-type = 'END'\n"
+        )
+        config = ConfigManager().load_config(config_path)
+        assert config.slurm.options == {"mail-type": "END"}
+        assert config.env.setup == [{"mycmd": ["--flag"]}]
+
+    def test_load_config_without_env_section(self, temp_dir):
+        config_path = temp_dir / "crewster.toml"
+        config_path.write_text(_CLUSTER + "[sync]\nignore = ['.git']\n")
+        config = ConfigManager().load_config(config_path)
+        assert config.env.setup == []
+        assert config.sync.ignore == [".git"]
+
+    def test_load_config_without_cluster_section(self, temp_dir):
+        config_path = temp_dir / "crewster.toml"
+        config_path.write_text("[env]\nsetup = []\n")
+        with pytest.raises(ValidationError) as excinfo:
+            ConfigManager().load_config(config_path)
+        assert [(e["loc"], e["type"]) for e in excinfo.value.errors()] == [
+            (("cluster",), "missing")
+        ]
 
     def test_load_config_file_not_found(self):
         manager = ConfigManager()

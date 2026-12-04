@@ -13,7 +13,13 @@ from pydantic import ValidationError
 from typing_extensions import Annotated
 
 from .main import app
-from .config import ConfigManager, HpcConfig, SetupTarget, find_config
+from .config import (
+    ConfigManager,
+    HpcConfig,
+    SetupTarget,
+    find_config,
+    unknown_config_keys,
+)
 from .ssh import SSHManager
 from .sync import SyncManager
 from .job import JobManager, JobStatus
@@ -76,9 +82,9 @@ ProjectDirOption = Annotated[
 def _warn_legacy(message: str) -> None:
     """Print a yellow deprecation warning to stderr.
 
-    Matches the unknown-section warning style in ``config.py``. Used only for
-    the implicit legacy config paths (``$HPC_CONFIG`` and ``hpc.toml``
-    discovery); the read-only fallback they support is removed by v1.0.
+    Used only for the implicit legacy config paths (``$HPC_CONFIG`` and
+    ``hpc.toml`` discovery); the read-only fallback they support is removed by
+    v1.0.
     """
     print(f"\033[33mWarning: {message}\033[0m", file=sys.stderr)
 
@@ -194,14 +200,13 @@ def _load_config(
         hpc_config = manager.load_config(path)
     except ValidationError as e:
         # Location and message only: pydantic's default text repeats the
-        # input, which can print export values.
+        # input, which can print export values. The whole document is one
+        # HpcConfig, so each location starts with its TOML section.
         details = "\n".join(
             f"  {'.'.join(str(part) for part in err['loc'])}: {err['msg']}"
             for err in e.errors(include_url=False)
         )
-        # e.title names the model (e.g. PjmConfig), which identifies the TOML
-        # section when the location alone (e.g. submit_options) is ambiguous.
-        print(f"Error: invalid config {path} ({e.title}):\n{details}", file=sys.stderr)
+        print(f"Error: invalid config {path}:\n{details}", file=sys.stderr)
         raise typer.Exit(1)
     return project_root, hpc_config
 
@@ -243,6 +248,11 @@ def _apply_xdg_with_filter(src: Path, dst: Path, scheduler: SchedulerChoice) -> 
     consistent with ``--scheduler``, and forces ``cluster.scheduler`` to the
     active value. The source file itself is not modified.
 
+    An unknown section or key left after that filter stops ``init`` with exit
+    1 before ``dst`` is created: loading would reject it, and the error names
+    the XDG file, the one that needs editing. Only unknown keys are checked
+    here, so a partial template (no ``cluster.workdir``, say) is still written.
+
     The destination inherits the source's permission bits so a restrictive
     XDG mode (e.g. ``0o600`` for a file carrying ``env`` export secrets) is
     not silently relaxed to the umask default — the previous ``shutil.copy``
@@ -253,6 +263,10 @@ def _apply_xdg_with_filter(src: Path, dst: Path, scheduler: SchedulerChoice) -> 
     inactive = "pjm" if scheduler is SchedulerChoice.slurm else "slurm"
     data.pop(inactive, None)
     data.setdefault("cluster", {})["scheduler"] = scheduler.value
+    if unknown := unknown_config_keys(data):
+        details = "\n".join(f"  {loc}: not a crewster config key" for loc in unknown)
+        print(f"Error: unknown keys in {src}:\n{details}", file=sys.stderr)
+        raise typer.Exit(1)
     src_mode = os.stat(src).st_mode & 0o777
     # ``os.open`` with the source mode avoids the exposure window where
     # ``open(dst, "wb")`` would briefly create ``dst`` with the umask-masked

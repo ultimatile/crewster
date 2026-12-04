@@ -152,34 +152,54 @@ options = [["-L", "node=1"]]
     assert 'scheduler = "slurm"' not in content
 
 
-def test_init_xdg_preserves_unknown_sections(cli_runner, temp_dir, monkeypatch):
-    """Sections other than the inactive scheduler pass through unchanged.
+@pytest.mark.parametrize(
+    ("extra", "loc"),
+    [
+        ('[custom]\nnote = "x"\n', "custom"),
+        ('[slurm]\npartition = "gpu"\n', "slurm.partition"),
+    ],
+)
+def test_init_xdg_rejects_unknown_keys(cli_runner, temp_dir, monkeypatch, extra, loc):
+    """An unknown section or a stray key in the XDG template stops ``init``
+    before ``crewster.toml`` is written, naming the XDG file that holds it."""
+    monkeypatch.chdir(temp_dir)
+    user_cfg = _write_xdg(
+        temp_dir,
+        monkeypatch,
+        '[cluster]\nhost = "myhpc"\nworkdir = "/scratch/me"\n' + extra,
+    )
+    result = cli_runner.invoke(app, ["init"])
+    assert result.exit_code == 1
+    assert f"Error: unknown keys in {user_cfg}:" in result.output
+    assert f"  {loc}: not a crewster config key" in result.output
+    assert not (temp_dir / "crewster.toml").exists()
+    _assert_no_traceback(result)
 
-    The filter only removes the inactive scheduler's top-level table; anything
-    else in XDG (including sections not recognized by ``ConfigManager``) is
-    preserved verbatim.
-    """
+
+def test_init_xdg_partial_template_is_written(cli_runner, temp_dir, monkeypatch):
+    """Only unknown keys stop ``init``: a template without ``workdir`` is
+    still written, to be completed per project."""
+    monkeypatch.chdir(temp_dir)
+    _write_xdg(temp_dir, monkeypatch, '[cluster]\nhost = "myhpc"\n')
+    result = cli_runner.invoke(app, ["init"])
+    assert result.exit_code == 0
+    assert 'host = "myhpc"' in (temp_dir / "crewster.toml").read_text()
+
+
+def test_init_xdg_ignores_stray_key_in_inactive_scheduler(
+    cli_runner, temp_dir, monkeypatch
+):
+    """The inactive scheduler's section is dropped before the check, so a
+    stray key there does not stop ``init``."""
     monkeypatch.chdir(temp_dir)
     _write_xdg(
         temp_dir,
         monkeypatch,
-        """
-[cluster]
-host = "myhpc"
-workdir = "/scratch/me"
-
-[slurm.options]
-partition = "gpu"
-
-[custom]
-note = "preserve me"
-""",
+        '[cluster]\nhost = "myhpc"\nworkdir = "/scratch/me"\n[pjm]\nrscgrp = "small"\n',
     )
-    result = cli_runner.invoke(app, ["init"])
+    result = cli_runner.invoke(app, ["init", "--scheduler", "slurm"])
     assert result.exit_code == 0
-    content = (temp_dir / "crewster.toml").read_text()
-    assert "[custom]" in content
-    assert 'note = "preserve me"' in content
+    assert "[pjm" not in (temp_dir / "crewster.toml").read_text()
 
 
 def test_init_xdg_only_one_section(cli_runner, temp_dir, monkeypatch):
@@ -417,11 +437,40 @@ def test_schema_invalid_config_reported_without_traceback(
     result = cli_runner.invoke(app, argv)
     assert result.exit_code == 1
     assert "Error: invalid config" in result.output
-    assert "(EnvConfig):" in result.output
-    assert "setup.0.on" in result.output
-    assert "setup.1.export" in result.output
-    assert "setup.0.on.str: Input should be a valid string" in result.output
+    assert "  env.setup.0.on" in result.output
+    assert "  env.setup.1.export" in result.output
+    assert "  env.setup.0.on.str: Input should be a valid string" in result.output
     assert "s3cret" not in result.output
+    _assert_no_traceback(result)
+
+
+def test_unknown_config_key_reported_without_traceback(
+    cli_runner, temp_dir, monkeypatch
+):
+    """A misspelled key fails config loading at its location, and the value
+    of a stray key is not echoed."""
+    monkeypatch.chdir(temp_dir)
+    (temp_dir / "crewster.toml").write_text(
+        "[cluster]\nhost = 'test'\nworkdir = '/remote/proj'\n"
+        "shceduler = 'pjm'\ntoken = 'SECRETVAL'\n"
+    )
+    result = cli_runner.invoke(app, ["list"])
+    assert result.exit_code == 1
+    assert "Error: invalid config" in result.output
+    assert "  cluster.shceduler: Extra inputs are not permitted" in result.output
+    assert "  cluster.token: Extra inputs are not permitted" in result.output
+    assert "SECRETVAL" not in result.output
+    _assert_no_traceback(result)
+
+
+def test_missing_cluster_section_reported_without_traceback(
+    cli_runner, temp_dir, monkeypatch
+):
+    monkeypatch.chdir(temp_dir)
+    (temp_dir / "crewster.toml").write_text("[env]\nsetup = []\n")
+    result = cli_runner.invoke(app, ["list"])
+    assert result.exit_code == 1
+    assert "  cluster: Field required" in result.output
     _assert_no_traceback(result)
 
 
