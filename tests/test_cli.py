@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch, MagicMock
 
 import pytest
+import typer
 
 from crewster.main import app
 
@@ -12,7 +13,8 @@ from rejection_fixtures import (
     SACCT_ID_REJECTION_STDERR,
     make_ssh_failure,
 )
-from crewster import cli  # noqa: F401 - register commands
+from crewster import cli  # register commands
+from crewster.config import ClusterConfig, EnvConfig, HpcConfig
 
 
 def test_help(cli_runner):
@@ -304,6 +306,138 @@ def test_submit_script_not_found(cli_runner, temp_dir, monkeypatch):
     assert "Script not found" in result.stdout
 
 
+def test_exec_skips_job_scoped_setup(cli_runner, temp_dir, monkeypatch):
+    """`exec` runs items scoped `exec` or `both` and skips `on = "job"` ones,
+    in the order set -e → cd → setup → user command."""
+    monkeypatch.chdir(temp_dir)
+    (temp_dir / "crewster.toml").write_text(
+        "[cluster]\nhost = 'test'\nworkdir = '/remote/proj'\n"
+        "[env]\nsetup = [\n"
+        "  {module = 'jobonly', on = 'job'},\n"
+        "  {module = 'execonly', on = 'exec'},\n"
+        "  {module = 'shared'},\n"
+        "]\n"
+    )
+    scripts: list[str] = []
+
+    def capture(self, script_text):
+        scripts.append(script_text)
+        return 0
+
+    with patch("crewster.ssh.SSHManager.run_script", capture):
+        result = cli_runner.invoke(app, ["exec", "hostname"])
+
+    assert result.exit_code == 0, result.stdout
+    assert scripts == [
+        "set -e\ncd /remote/proj\nmodule load execonly\nmodule load shared\nhostname"
+    ]
+
+
+def _assert_no_traceback(result) -> None:
+    """The command raised nothing other than ``SystemExit`` (no traceback)."""
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+_INVALID_SETUP_TOML = (
+    "[cluster]\nhost = 'test'\nworkdir = '~/proj'\n"
+    "[env]\nsetup = [{module = 'gcc', on = 'jobs'}]\n"
+)
+
+
+def _fail_if_called(*args, **kwargs):
+    raise AssertionError("SSH must not be used when [env].setup is invalid")
+
+
+@pytest.mark.parametrize("argv", [["exec", "hostname"], ["submit", "hostname"]])
+def test_invalid_setup_fails_before_ssh_or_run_creation(
+    cli_runner, temp_dir, monkeypatch, argv
+):
+    """An invalid setup list is reported as a one-line error and exit 1, with
+    no SSH round trip (the `~` workdir would otherwise trigger one) and no
+    local run directory."""
+    monkeypatch.chdir(temp_dir)
+    (temp_dir / "crewster.toml").write_text(_INVALID_SETUP_TOML)
+
+    with (
+        patch("crewster.ssh.SSHManager.run_command", _fail_if_called),
+        patch("crewster.ssh.SSHManager.run_script", _fail_if_called),
+    ):
+        result = cli_runner.invoke(app, argv)
+
+    assert result.exit_code == 1
+    assert (
+        "Error: invalid [env].setup: Setup item #1: 'on' must be one of"
+        in result.output
+    )
+    _assert_no_traceback(result)
+    assert not (temp_dir / ".crewster").exists()
+
+
+def test_setup_error_leaves_stdout_empty(capsys):
+    config = HpcConfig(
+        cluster=ClusterConfig(host="test", workdir="/remote/proj"),
+        env=EnvConfig(setup=[{"exports": {"TOKEN": "s3cret"}, "on": "job"}]),
+    )
+    with pytest.raises(typer.Exit):
+        cli._setup_commands_or_exit(config, "exec")
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "Error: invalid [env].setup" in err
+
+
+def test_schema_error_leaves_stdout_empty(temp_dir, capsys):
+    path = temp_dir / "crewster.toml"
+    path.write_text(
+        "[cluster]\nhost = 'test'\nworkdir = '/remote/proj'\n"
+        "[env]\nsetup = [{module = 'gcc', on = true}]\n"
+    )
+    with pytest.raises(typer.Exit):
+        cli._load_config(path, None)
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "Error: invalid config" in err
+
+
+@pytest.mark.parametrize("argv", [["exec", "hostname"], ["status", "123"]])
+def test_schema_invalid_config_reported_without_traceback(
+    cli_runner, temp_dir, monkeypatch, argv
+):
+    """A value the config schema rejects (a boolean `on`, a non-string export
+    value) is reported by config loading as an error with exit 1, both for a
+    command that renders setup and for one that does not, without echoing the
+    values of the offending table."""
+    monkeypatch.chdir(temp_dir)
+    (temp_dir / "crewster.toml").write_text(
+        "[cluster]\nhost = 'test'\nworkdir = '/remote/proj'\n"
+        "[env]\nsetup = [\n"
+        "  {module = 'gcc', on = true},\n"
+        "  {export = {TOKEN = 's3cret', N = 1}},\n"
+        "]\n"
+    )
+    result = cli_runner.invoke(app, argv)
+    assert result.exit_code == 1
+    assert "Error: invalid config" in result.output
+    assert "(EnvConfig):" in result.output
+    assert "setup.0.on" in result.output
+    assert "setup.1.export" in result.output
+    assert "setup.0.on.str: Input should be a valid string" in result.output
+    assert "s3cret" not in result.output
+    _assert_no_traceback(result)
+
+
+def test_render_time_setup_error_does_not_block_commands_that_skip_setup(
+    cli_runner, temp_dir, monkeypatch
+):
+    """[env].setup is validated when it is rendered, so a setup error that the
+    schema accepts (``on = "jobs"``) does not stop a command that never renders
+    setup, such as ``list``."""
+    monkeypatch.chdir(temp_dir)
+    (temp_dir / "crewster.toml").write_text(_INVALID_SETUP_TOML)
+    result = cli_runner.invoke(app, ["list"])
+    assert result.exit_code == 0, result.stdout
+    _assert_no_traceback(result)
+
+
 def test_status_command_exists(cli_runner):
     result = cli_runner.invoke(app, ["status", "--help"])
     assert result.exit_code == 0
@@ -493,7 +627,7 @@ def test_status_scheduler_rejected_id_reports_run_not_found(
         result = cli_runner.invoke(app, ["status", "r1"])
 
     assert result.exit_code == 1
-    assert result.exception is None or isinstance(result.exception, SystemExit)
+    _assert_no_traceback(result)
     assert "Run not found: r1" in result.stdout
     assert "no runs recorded" in result.stdout
     # The rejection is classified at its first observation; a second SSH

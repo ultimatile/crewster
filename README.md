@@ -90,7 +90,7 @@ crewster exec --script setup.sh
 crewster exec --workdir /scratch/user/other "cmake .."
 ```
 
-Environment setup (`[env]` section) is applied automatically. The working directory follows the same CWD-relative logic as `crewster submit`.
+Environment setup (`[env]` section) is applied automatically, except items marked `on = "job"` (see [Where an item runs](#where-an-item-runs)). The working directory follows the same CWD-relative logic as `crewster submit`.
 
 ### `crewster submit`
 
@@ -222,7 +222,8 @@ workdir = "/scratch/user/proj"    # Remote working directory; all codes and data
 scheduler = "slurm"                # "slurm" (default) or "pjm"
 
 [env]
-# A single ordered list. Commands run in list order.
+# A single ordered list. Commands run in list order; for `on`, see
+# "Where an item runs".
 setup = [
     {module = "gcc/12.2.0"},                  # → module load gcc/12.2.0
     {spack = "python@3.11"},                  # → spack load python@3.11
@@ -244,16 +245,17 @@ gpus = 1               # Example (Slurm): number of GPUs
 
 ### Environment Setup
 
-`setup` is a single ordered list of items. Each item is a one-key table whose
-key is the command name, and items run in the order they are written — `setup`
-is the one place execution order is declared.
+`setup` is a single ordered list of items. Each item is a table with one
+command key, whose name is the command, plus an optional `on` key (see
+[Where an item runs](#where-an-item-runs)). Items run in the order they are
+written — `setup` is the one place execution order is declared.
 
 Item kinds:
 
 - `{module = "gcc/12.2.0"}` → `module load gcc/12.2.0`
 - `{spack = "python@3.11"}` → `spack load python@3.11`
 - `{export = {KEY = "val"}}` → `export KEY="val"`
-- Any other key is a generic command rendered as `<key> <args...>`, e.g.
+- Any other command key is a generic command rendered as `<key> <args...>`, e.g.
   `{ulimit = ["-s", "unlimited"]}` → `ulimit -s unlimited`, or
   `{source = ["/path/to/venv/bin/activate"]}` → `source /path/to/venv/bin/activate`.
   Pass arguments as a list; a no-argument command is `{mycmd = []}`.
@@ -283,6 +285,29 @@ command substitution (`$(...)`, backticks, `${VAR@P}`) is rejected.
 There is intentionally no bare-string or inline raw-command form: an
 unvalidated command is arbitrary code execution. Put arbitrary shell logic in a
 remote script and invoke it with `{source = ["script.sh"]}`.
+
+#### Where an item runs
+
+`crewster submit` renders `setup` into the job script, which runs on a compute
+node. `crewster exec` renders it into a script that runs on the login node.
+By default every item runs in both places. Some sites install a toolchain only
+on compute nodes, so loading its module on the login node fails and stops
+`crewster exec`. Add `on` to an item to choose where it runs:
+
+| `on`               | `crewster exec` (login node) | `crewster submit` (job script) |
+|--------------------|------------------------------|--------------------------------|
+| omitted / `"both"` | runs                         | runs                           |
+| `"job"`            | skipped                      | runs                           |
+| `"exec"`           | runs                         | skipped                        |
+
+```toml
+[env]
+setup = [
+    {module = "gcc/14", on = "job"},      # compute-node-only toolchain
+    {module = "cuda/13.3", on = "job"},
+    {export = {OMP_NUM_THREADS = "8"}},   # runs in both places
+]
+```
 
 ### PJM Configuration
 

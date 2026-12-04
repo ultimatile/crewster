@@ -9,10 +9,11 @@ from typing import Optional
 
 import tomli_w
 import typer
+from pydantic import ValidationError
 from typing_extensions import Annotated
 
 from .main import app
-from .config import ConfigManager, HpcConfig, find_config
+from .config import ConfigManager, HpcConfig, SetupTarget, find_config
 from .ssh import SSHManager
 from .sync import SyncManager
 from .job import JobManager, JobStatus
@@ -189,7 +190,20 @@ def _load_config(
         project_root = project_dir.resolve()
     else:
         project_root = path.resolve().parent
-    return project_root, manager.load_config(path)
+    try:
+        hpc_config = manager.load_config(path)
+    except ValidationError as e:
+        # Location and message only: pydantic's default text repeats the
+        # input, which can print export values.
+        details = "\n".join(
+            f"  {'.'.join(str(part) for part in err['loc'])}: {err['msg']}"
+            for err in e.errors(include_url=False)
+        )
+        # e.title names the model (e.g. PjmConfig), which identifies the TOML
+        # section when the location alone (e.g. submit_options) is ambiguous.
+        print(f"Error: invalid config {path} ({e.title}):\n{details}", file=sys.stderr)
+        raise typer.Exit(1)
+    return project_root, hpc_config
 
 
 def _print_run_not_found(id: str, run_manager: RunManager) -> None:
@@ -376,6 +390,17 @@ def sync(
         print("Sync completed.")
 
 
+def _setup_commands_or_exit(hpc_config: HpcConfig, target: SetupTarget) -> list[str]:
+    """Render ``[env].setup`` for ``target``, or print the config error and exit 1."""
+    try:
+        return hpc_config.env.get_setup_commands(target)
+    except ValueError as e:
+        # Messages can quote setup values, so keep them off stdout, which a
+        # caller may redirect to a file.
+        print(f"Error: invalid [env].setup: {e}", file=sys.stderr)
+        raise typer.Exit(1)
+
+
 @app.command(name="exec")
 def exec_cmd(
     cmd: str = typer.Argument(None),
@@ -408,6 +433,8 @@ def exec_cmd(
     except ValueError:
         cwd_relative = Path(".")
 
+    setup_commands = _setup_commands_or_exit(hpc_config, "exec")
+
     ssh = SSHManager(host=hpc_config.cluster.host)
 
     # Resolve ~ in workdir
@@ -420,13 +447,14 @@ def exec_cmd(
         )
     job_workdir = str(Path(remote_workdir) / cwd_relative)
 
-    # Build script: set -e → cd → env setup → user command
+    # Build script: set -e → cd → env setup (items whose scope includes exec)
+    # → user command
     import shlex
 
     lines = [
         "set -e",
         f"cd {shlex.quote(job_workdir)}",
-        *hpc_config.env.get_setup_commands(),
+        *setup_commands,
         cmd,
     ]
     script_text = "\n".join(lines)
@@ -463,6 +491,10 @@ def submit(
             print(f"Script not found: {script}")
             raise typer.Exit(1)
         cmd = script.read_text()
+
+    # The job script renders setup again in JobManager; validating here keeps
+    # an invalid setup list from creating a run directory first.
+    _setup_commands_or_exit(hpc_config, "job")
 
     # Get git commit if in a git repo
     ssh = SSHManager(host=hpc_config.cluster.host)
