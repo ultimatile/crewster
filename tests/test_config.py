@@ -283,12 +283,20 @@ class TestSetupScope:
             ("job", "job", True),
         ],
     )
-    def test_scope_matrix(self, on, target, rendered):
-        item: SetupItem = {"module": "gcc/14"}
+    @pytest.mark.parametrize(
+        ("command", "line"),
+        [
+            ({"module": "gcc/14"}, "module load gcc/14"),
+            ({"export": {"OMP_NUM_THREADS": "8"}}, 'export OMP_NUM_THREADS="8"'),
+        ],
+        ids=["module", "export"],
+    )
+    def test_scope_matrix(self, on, target, rendered, command, line):
+        item: SetupItem = dict(command)
         if on is not None:
             item["on"] = on
         cmds = EnvConfig(setup=[item]).get_setup_commands(target)
-        assert cmds == (["module load gcc/14"] if rendered else [])
+        assert cmds == ([line] if rendered else [])
 
     def test_unknown_target_rejected(self):
         with pytest.raises(ValueError, match="Unknown setup target 'submit'"):

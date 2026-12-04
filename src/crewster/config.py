@@ -189,8 +189,9 @@ def _check_cross_scope_export_refs(parsed: list[_ParsedItem]) -> None:
                     continue
                 for match in _SAFE_VAR_REF.finditer(value):
                     ref = match.group("braced") or match.group("bare")
-                    # A self-reference (P = "/b:${P}") extends P's value on
-                    # each target, so it does not depend on the other export.
+                    # A self-reference (P = "/b:${P}") is meant to read P's
+                    # prior value on each target, whatever set it, so another
+                    # target's export of P is not what it depends on.
                     if (
                         ref != key
                         and ref in exported_elsewhere
