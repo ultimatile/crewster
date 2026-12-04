@@ -161,6 +161,13 @@ def _expand_user_path(path: Path, label: str) -> Path:
 _CONFIG_READ_ERRORS = (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError)
 
 
+def _read_error_detail(e: Exception) -> str:
+    # An OSError that names the file would repeat the path the header prints.
+    if isinstance(e, OSError) and e.filename is not None and e.strerror:
+        return e.strerror
+    return str(e)
+
+
 def _exit_invalid_config(path: Path, detail: str | list[str]) -> NoReturn:
     """Report that the config file at ``path`` cannot be used, and exit 1.
 
@@ -218,7 +225,7 @@ def _load_config(
     try:
         hpc_config = manager.load_config(path)
     except _CONFIG_READ_ERRORS as e:
-        _exit_invalid_config(path, str(e))
+        _exit_invalid_config(path, _read_error_detail(e))
     except ValidationError as e:
         # Location and message only: pydantic's default text repeats the
         # input, which can print export values. The whole document is one
@@ -287,7 +294,7 @@ def _apply_xdg_with_filter(src: Path, dst: Path, scheduler: SchedulerChoice) -> 
         with open(src, "rb") as f:
             data = tomllib.load(f)
     except _CONFIG_READ_ERRORS as e:
-        _exit_invalid_config(src, str(e))
+        _exit_invalid_config(src, _read_error_detail(e))
     inactive = "pjm" if scheduler is SchedulerChoice.slurm else "slurm"
     data.pop(inactive, None)
     problems = [f"{loc}: {msg}" for loc, msg in unknown_config_keys(data)]

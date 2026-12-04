@@ -1,5 +1,6 @@
 """CLI command tests"""
 
+import errno
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
@@ -186,7 +187,7 @@ _EXTRA = "Extra inputs are not permitted"
         # Templates that cannot be read; None makes the template a directory.
         (b"[cluster]\nhost = \n", ["line 2"], []),
         (b"\xff", ["utf-8"], []),
-        (None, ["Errno"], []),
+        (None, ["Is a directory"], []),
     ],
 )
 def test_init_xdg_rejects_bad_template(
@@ -206,6 +207,7 @@ def test_init_xdg_rejects_bad_template(
     result = cli_runner.invoke(app, ["init"])
     assert result.exit_code == 1
     assert f"Error: invalid config {user_cfg}:" in result.output
+    assert result.output.count(str(user_cfg)) == 1
     for text in expected:
         assert text in result.output
     for text in absent:
@@ -214,14 +216,23 @@ def test_init_xdg_rejects_bad_template(
     _assert_no_traceback(result)
 
 
+def _init_from_xdg(cli_runner, temp_dir, monkeypatch, body: str, *args: str) -> str:
+    """Run ``init`` with ``body`` as the XDG template, check that it succeeds,
+    and return the ``crewster.toml`` it wrote."""
+    monkeypatch.chdir(temp_dir)
+    _write_xdg(temp_dir, monkeypatch, body)
+    result = cli_runner.invoke(app, ["init", *args])
+    assert result.exit_code == 0, result.output
+    return (temp_dir / "crewster.toml").read_text()
+
+
 def test_init_xdg_partial_template_is_written(cli_runner, temp_dir, monkeypatch):
     """A missing field does not stop ``init``: a template without
     ``workdir`` is still written, to be completed per project."""
-    monkeypatch.chdir(temp_dir)
-    _write_xdg(temp_dir, monkeypatch, '[cluster]\nhost = "myhpc"\n')
-    result = cli_runner.invoke(app, ["init"])
-    assert result.exit_code == 0
-    assert 'host = "myhpc"' in (temp_dir / "crewster.toml").read_text()
+    written = _init_from_xdg(
+        cli_runner, temp_dir, monkeypatch, '[cluster]\nhost = "myhpc"\n'
+    )
+    assert 'host = "myhpc"' in written
 
 
 def test_init_xdg_ignores_stray_key_in_inactive_scheduler(
@@ -229,11 +240,19 @@ def test_init_xdg_ignores_stray_key_in_inactive_scheduler(
 ):
     """The inactive scheduler's section is dropped before the check, so a
     stray key there does not stop ``init``."""
-    monkeypatch.chdir(temp_dir)
-    _write_xdg(temp_dir, monkeypatch, _CLUSTER_TOML + '[pjm]\nrscgrp = "small"\n')
-    result = cli_runner.invoke(app, ["init", "--scheduler", "slurm"])
-    assert result.exit_code == 0
-    assert "[pjm" not in (temp_dir / "crewster.toml").read_text()
+    body = _CLUSTER_TOML + '[pjm]\nrscgrp = "small"\n'
+    written = _init_from_xdg(
+        cli_runner, temp_dir, monkeypatch, body, "--scheduler", "slurm"
+    )
+    assert "[pjm" not in written
+
+
+def test_read_error_detail_keeps_errors_without_a_filename_whole():
+    """Only an OSError that names the file is cut down to its reason."""
+    named = IsADirectoryError(errno.EISDIR, "Is a directory", "/p/crewster.toml")
+    assert cli._read_error_detail(named) == "Is a directory"
+    unnamed = OSError(errno.EIO, "Input/output error")
+    assert cli._read_error_detail(unnamed) == "[Errno 5] Input/output error"
 
 
 def test_init_xdg_only_one_section(cli_runner, temp_dir, monkeypatch):
@@ -515,15 +534,17 @@ def test_unknown_config_key_reported_without_traceback(
     [
         ("[cluster]\nhost = \n", "line 2"),  # not valid TOML
         (b"\xff", "utf-8"),  # not UTF-8
-        (None, "Errno"),  # cannot be read
+        (None, "Is a directory"),  # cannot be read
         ("[env]\nsetup = []\n", "  cluster: Field required"),  # no [cluster]
     ],
 )
 def test_unloadable_config_reported_without_traceback(
     cli_runner, temp_dir, monkeypatch, body, expected
 ):
+    """The reason follows a header that names the file once."""
     output = _config_load_failure(cli_runner, temp_dir, monkeypatch, body, ["list"])
     assert expected in output
+    assert output.count("crewster.toml") == 1
 
 
 def test_render_time_setup_error_does_not_block_commands_that_skip_setup(
