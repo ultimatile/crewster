@@ -222,8 +222,8 @@ workdir = "/scratch/user/proj"    # Remote working directory; all codes and data
 scheduler = "slurm"                # "slurm" (default) or "pjm"
 
 [env]
-# A single ordered list. Commands run in list order; `on` limits an item to
-# job scripts or to `crewster exec` (see "Where an item runs").
+# A single ordered list. Commands run in list order; for `on`, see
+# "Where an item runs".
 setup = [
     {module = "gcc/12.2.0"},                  # → module load gcc/12.2.0
     {spack = "python@3.11"},                  # → spack load python@3.11
