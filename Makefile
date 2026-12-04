@@ -121,7 +121,7 @@ test: ## Run all tests
 	@uv run pytest -v
 
 typecheck: ## Run type checking
-	@uv run pyright src/crewster/
+	@uv run ty check src/crewster/
 
 lint: ## Run linting and formatting
 	@uv run ruff check
