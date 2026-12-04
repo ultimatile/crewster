@@ -171,15 +171,41 @@ def test_init_xdg_rejects_unknown_keys(cli_runner, temp_dir, monkeypatch, extra,
     user_cfg = _write_xdg(temp_dir, monkeypatch, _CLUSTER_TOML + extra)
     result = cli_runner.invoke(app, ["init"])
     assert result.exit_code == 1
-    assert f"Error: unknown keys in {user_cfg}:" in result.output
+    assert f"Error: invalid config {user_cfg}:" in result.output
     assert f"  {loc}: not a crewster config key" in result.output
     assert not (temp_dir / "crewster.toml").exists()
     _assert_no_traceback(result)
 
 
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (b"[cluster]\nhost = \n", "Error: invalid config"),
+        (b"\xff", "Error: invalid config"),
+        (b'cluster = "myhpc"\n', "[cluster] is not a table"),
+        (b'[[slurm]]\npartition = "gpu"\n', "[slurm] is not a table"),
+    ],
+)
+def test_init_xdg_rejects_malformed_template(
+    cli_runner, temp_dir, monkeypatch, body, message
+):
+    """An XDG template that is not valid UTF-8 TOML, or that has a section
+    which is not a table, stops ``init`` with an error naming the XDG file
+    instead of a traceback."""
+    monkeypatch.chdir(temp_dir)
+    user_cfg = _write_xdg(temp_dir, monkeypatch, "")
+    user_cfg.write_bytes(body)
+    result = cli_runner.invoke(app, ["init"])
+    assert result.exit_code == 1
+    assert str(user_cfg) in result.output
+    assert message in result.output
+    assert not (temp_dir / "crewster.toml").exists()
+    _assert_no_traceback(result)
+
+
 def test_init_xdg_partial_template_is_written(cli_runner, temp_dir, monkeypatch):
-    """Only unknown keys stop ``init``: a template without ``workdir`` is
-    still written, to be completed per project."""
+    """A missing field does not stop ``init``: a template without
+    ``workdir`` is still written, to be completed per project."""
     monkeypatch.chdir(temp_dir)
     _write_xdg(temp_dir, monkeypatch, '[cluster]\nhost = "myhpc"\n')
     result = cli_runner.invoke(app, ["init"])
@@ -411,12 +437,18 @@ def test_schema_error_leaves_stdout_empty(temp_dir, capsys):
     assert "Error: invalid config" in err
 
 
-def _config_load_failure(cli_runner, temp_dir, monkeypatch, body: str, argv) -> str:
+def _config_load_failure(
+    cli_runner, temp_dir, monkeypatch, body: str | bytes, argv
+) -> str:
     """Run ``argv`` against a crewster.toml holding ``body``, check that config
     loading reports it as an error with exit 1 and no traceback, and return
     the output."""
     monkeypatch.chdir(temp_dir)
-    (temp_dir / "crewster.toml").write_text(body)
+    config_path = temp_dir / "crewster.toml"
+    if isinstance(body, bytes):
+        config_path.write_bytes(body)
+    else:
+        config_path.write_text(body)
     result = cli_runner.invoke(app, argv)
     assert result.exit_code == 1
     assert "Error: invalid config" in result.output
@@ -465,13 +497,19 @@ def test_unknown_config_key_reported_without_traceback(
     assert "SECRETVAL" not in output
 
 
-def test_missing_cluster_section_reported_without_traceback(
-    cli_runner, temp_dir, monkeypatch
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("[cluster]\nhost = \n", "line 2"),  # not valid TOML
+        (b"\xff", "utf-8"),  # not UTF-8
+        ("[env]\nsetup = []\n", "  cluster: Field required"),  # no [cluster]
+    ],
+)
+def test_unloadable_config_reported_without_traceback(
+    cli_runner, temp_dir, monkeypatch, body, expected
 ):
-    output = _config_load_failure(
-        cli_runner, temp_dir, monkeypatch, "[env]\nsetup = []\n", ["list"]
-    )
-    assert "  cluster: Field required" in output
+    output = _config_load_failure(cli_runner, temp_dir, monkeypatch, body, ["list"])
+    assert expected in output
 
 
 def test_render_time_setup_error_does_not_block_commands_that_skip_setup(

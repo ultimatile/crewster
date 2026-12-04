@@ -243,11 +243,11 @@ mem = "32G"            # Example (Slurm): memory
 gpus = 1               # Example (Slurm): number of GPUs
 ```
 
-A section or field crewster does not define is an error. Loading reports
-each one by location, e.g. `sync.ignroe: Extra inputs are not permitted`,
-so a misspelled key cannot silently leave its setting at the default. The
-keys inside `[slurm.options]` and inside `setup` items (command keys and
-`export` tables) are free-form and are not checked this way.
+A section or field crewster does not define is an error, e.g.
+`sync.ignroe: Extra inputs are not permitted`, so a misspelled key cannot
+silently leave its setting at the default. The keys inside
+`[slurm.options]` and inside `setup` items (command keys and `export`
+tables) are free-form and are not checked this way.
 
 ### Environment Setup
 
@@ -341,7 +341,7 @@ options = [
 - The inactive scheduler's top-level section (`[pjm]` under `--scheduler slurm`, `[slurm]` under `--scheduler pjm`) is dropped.
 - `cluster.scheduler` is forced to match the `--scheduler` argument.
 - All other sections carry over with their parsed TOML values intact.
-- An unknown section or key in what remains after that stops `crewster init` with an error naming it and the XDG file, and `crewster.toml` is not written.
+- An unknown section or key, or a section that is not a table, in what remains after that stops `crewster init` with an error naming it and the XDG file, and `crewster.toml` is not written.
 
 The source XDG file is not modified. This lets the XDG file carry both `[slurm]` and `[pjm]` sections side by side so that `crewster init --scheduler {slurm,pjm}` projects out the active half. Because the file goes through `tomllib.load` and `tomli_w.dump`, comments and original formatting (e.g. inline-array layout) are not preserved in the generated `crewster.toml`; only the parsed data is.
 

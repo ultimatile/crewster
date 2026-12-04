@@ -708,6 +708,12 @@ class TestUnknownConfigKeys:
     def test_partial_template_has_no_unknown_keys(self):
         assert unknown_config_keys({"cluster": {"host": "h"}}) == []
 
+    def test_keys_inside_wrong_type_section_are_not_inspected(self):
+        """``[[slurm]]`` is an invalid value for ``slurm``, so the stray key
+        inside it is a type error, not an unknown key."""
+        data = {"cluster": _CLUSTER_FIELDS, "slurm": [{"partition": "gpu"}]}
+        assert unknown_config_keys(data) == []
+
 
 class TestConfigManager:
     def test_load_config_from_toml(self, temp_dir):

@@ -406,11 +406,14 @@ def find_config(
 
 
 def unknown_config_keys(data: dict[str, Any]) -> list[str]:
-    """Return the dotted location of every unknown section or key in ``data``.
+    """Return the dotted location of every unknown section in ``data``, and of
+    every unknown key in a section that is a table.
 
     Only keys the schema does not declare are reported. A missing required
     field or an invalid value is left out, so a partial template, such as one
-    without ``cluster.workdir``, yields ``[]``.
+    without ``cluster.workdir``, yields ``[]``. A section of the wrong type
+    (``[[slurm]]``, say) is such an invalid value, and keys inside it are not
+    inspected.
     """
     try:
         HpcConfig.model_validate(data)
@@ -429,8 +432,9 @@ class ConfigManager:
     def load_config(self, path: Path) -> HpcConfig:
         """Load configuration from TOML file.
 
-        The whole parsed document is validated as one ``HpcConfig``, so an
-        unknown section or key raises ``ValidationError`` at its location.
+        The whole parsed document is validated as one ``HpcConfig``, so
+        anything the schema does not accept, unknown keys included, raises
+        ``ValidationError``.
         """
         if not path.exists():
             raise FileNotFoundError(f"Config file not found: {path}")

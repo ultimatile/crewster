@@ -5,7 +5,7 @@ import sys
 import tomllib
 from enum import Enum
 from pathlib import Path
-from typing import Optional
+from typing import NoReturn, Optional
 
 import tomli_w
 import typer
@@ -156,6 +156,20 @@ def _expand_user_path(path: Path, label: str) -> Path:
         raise typer.Exit(1) from None
 
 
+def _exit_invalid_config(path: Path, detail: str | list[str]) -> NoReturn:
+    """Report that the config file at ``path`` cannot be used, and exit 1.
+
+    A string ``detail`` goes on the same line; a list puts each entry on its
+    own indented line.
+    """
+    if isinstance(detail, list):
+        text = ":\n" + "\n".join(f"  {line}" for line in detail)
+    else:
+        text = f": {detail}"
+    print(f"Error: invalid config {path}{text}", file=sys.stderr)
+    raise typer.Exit(1)
+
+
 def _load_config(
     config_path: Optional[Path], project_dir: Optional[Path]
 ) -> tuple[Path, HpcConfig]:
@@ -198,17 +212,20 @@ def _load_config(
         project_root = path.resolve().parent
     try:
         hpc_config = manager.load_config(path)
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
+        _exit_invalid_config(path, str(e))
     except ValidationError as e:
         # Location and message only: pydantic's default text repeats the
         # input, which can print export values. The whole document is one
         # HpcConfig, so each location starts at the top of the file, such as
         # ``slurm.partition``.
-        details = "\n".join(
-            f"  {'.'.join(str(part) for part in err['loc'])}: {err['msg']}"
-            for err in e.errors(include_url=False)
+        _exit_invalid_config(
+            path,
+            [
+                f"{'.'.join(str(part) for part in err['loc'])}: {err['msg']}"
+                for err in e.errors(include_url=False)
+            ],
         )
-        print(f"Error: invalid config {path}:\n{details}", file=sys.stderr)
-        raise typer.Exit(1)
     return project_root, hpc_config
 
 
@@ -249,25 +266,34 @@ def _apply_xdg_with_filter(src: Path, dst: Path, scheduler: SchedulerChoice) -> 
     consistent with ``--scheduler``, and forces ``cluster.scheduler`` to the
     active value. The source file itself is not modified.
 
-    An unknown section or key left after that filter stops ``init`` with exit
-    1 before ``dst`` is created: loading would reject it, and the error names
-    the XDG file, the one that needs editing. Only unknown keys are checked
-    here, so a partial template (no ``cluster.workdir``, say) is still written.
+    A source that is not valid UTF-8 TOML, or, in what is left after that
+    filter, an unknown section or key or a section that is not a table, stops
+    ``init`` with exit 1 before ``dst`` is created, with an error naming the
+    XDG file, the one that needs editing. Loading would reject each of these.
+    Other schema errors, such as a missing ``cluster.workdir``, are left to
+    load time, so a partial template is still written.
 
     The destination inherits the source's permission bits so a restrictive
     XDG mode (e.g. ``0o600`` for a file carrying ``env`` export secrets) is
-    not silently relaxed to the umask default — the previous ``shutil.copy``
-    path preserved mode bits, and the rewrite must too.
+    not silently relaxed to the umask default.
     """
     with open(src, "rb") as f:
-        data = tomllib.load(f)
+        try:
+            data = tomllib.load(f)
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
+            _exit_invalid_config(src, str(e))
     inactive = "pjm" if scheduler is SchedulerChoice.slurm else "slurm"
     data.pop(inactive, None)
-    data.setdefault("cluster", {})["scheduler"] = scheduler.value
     if unknown := unknown_config_keys(data):
-        details = "\n".join(f"  {loc}: not a crewster config key" for loc in unknown)
-        print(f"Error: unknown keys in {src}:\n{details}", file=sys.stderr)
-        raise typer.Exit(1)
+        _exit_invalid_config(
+            src, [f"{loc}: not a crewster config key" for loc in unknown]
+        )
+    # Every key left names a known section. One that is not a table hides its
+    # keys from the check above, so it is rejected here.
+    for name, section in data.items():
+        if not isinstance(section, dict):
+            _exit_invalid_config(src, f"[{name}] is not a table")
+    data.setdefault("cluster", {})["scheduler"] = scheduler.value
     src_mode = os.stat(src).st_mode & 0o777
     # ``os.open`` with the source mode avoids the exposure window where
     # ``open(dst, "wb")`` would briefly create ``dst`` with the umask-masked
