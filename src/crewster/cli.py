@@ -201,7 +201,7 @@ def _load_config(
         )
         # e.title names the model (e.g. PjmConfig), which identifies the TOML
         # section when the location alone (e.g. submit_options) is ambiguous.
-        print(f"Error: invalid config {path} ({e.title}):\n{details}")
+        print(f"Error: invalid config {path} ({e.title}):\n{details}", file=sys.stderr)
         raise typer.Exit(1)
     return project_root, hpc_config
 
@@ -395,7 +395,9 @@ def _setup_commands_or_exit(hpc_config: HpcConfig, target: SetupTarget) -> list[
     try:
         return hpc_config.env.get_setup_commands(target)
     except ValueError as e:
-        print(f"Error: invalid [env].setup: {e}")
+        # Messages can quote setup values (e.g. an export table), so keep them
+        # off stdout, which a caller may redirect to a file.
+        print(f"Error: invalid [env].setup: {e}", file=sys.stderr)
         raise typer.Exit(1)
 
 

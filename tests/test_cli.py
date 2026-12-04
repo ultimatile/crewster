@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch, MagicMock
 
 import pytest
+import typer
 
 from crewster.main import app
 
@@ -12,7 +13,8 @@ from rejection_fixtures import (
     SACCT_ID_REJECTION_STDERR,
     make_ssh_failure,
 )
-from crewster import cli  # noqa: F401 - register commands
+from crewster import cli  # register commands
+from crewster.config import ClusterConfig, EnvConfig, HpcConfig
 
 
 def test_help(cli_runner):
@@ -365,10 +367,35 @@ def test_invalid_setup_fails_before_ssh_or_run_creation(
     assert result.exit_code == 1
     assert (
         "Error: invalid [env].setup: Setup item #1: 'on' must be one of"
-        in result.stdout
+        in result.output
     )
     _assert_no_traceback(result)
     assert not (temp_dir / ".crewster").exists()
+
+
+def test_setup_error_leaves_stdout_empty(capsys):
+    config = HpcConfig(
+        cluster=ClusterConfig(host="test", workdir="/remote/proj"),
+        env=EnvConfig(setup=[{"exports": {"TOKEN": "s3cret"}, "on": "job"}]),
+    )
+    with pytest.raises(typer.Exit):
+        cli._setup_commands_or_exit(config, "exec")
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "Error: invalid [env].setup" in err
+
+
+def test_schema_error_leaves_stdout_empty(temp_dir, capsys):
+    path = temp_dir / "crewster.toml"
+    path.write_text(
+        "[cluster]\nhost = 'test'\nworkdir = '/remote/proj'\n"
+        "[env]\nsetup = [{module = 'gcc', on = true}]\n"
+    )
+    with pytest.raises(typer.Exit):
+        cli._load_config(path, None)
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "Error: invalid config" in err
 
 
 @pytest.mark.parametrize("argv", [["exec", "hostname"], ["status", "123"]])
@@ -389,12 +416,12 @@ def test_schema_invalid_config_reported_without_traceback(
     )
     result = cli_runner.invoke(app, argv)
     assert result.exit_code == 1
-    assert "Error: invalid config" in result.stdout
-    assert "(EnvConfig):" in result.stdout
-    assert "setup.0.on" in result.stdout
-    assert "setup.1.export" in result.stdout
-    assert "setup.0.on.str: Input should be a valid string" in result.stdout
-    assert "s3cret" not in result.stdout
+    assert "Error: invalid config" in result.output
+    assert "(EnvConfig):" in result.output
+    assert "setup.0.on" in result.output
+    assert "setup.1.export" in result.output
+    assert "setup.0.on.str: Input should be a valid string" in result.output
+    assert "s3cret" not in result.output
     _assert_no_traceback(result)
 
 
