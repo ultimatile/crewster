@@ -203,11 +203,10 @@ def _check_cross_scope_export_refs(parsed: list[_ParsedItem]) -> None:
                             f"for {target!r} and references {match.group(0)}, "
                             f"but before it {ref} is exported only by items "
                             f"that do not run for {target!r}: {producers}. "
-                            f"On {target!r} the reference would read whatever "
-                            f"the shell already holds for {ref}. A reference "
-                            f"is accepted on a command when some earlier "
-                            f"export of {ref} also runs for that command, or "
-                            f"when no earlier export sets {ref} at all."
+                            f"This reference is accepted on a command when "
+                            f"some earlier export of {ref} also runs for that "
+                            f"command, or when no earlier export sets {ref} "
+                            f"at all."
                         )
                 exported_here.add(key)
 

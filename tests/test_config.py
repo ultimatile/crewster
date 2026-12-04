@@ -450,8 +450,9 @@ class TestCrossScopeExportRefs:
         assert "checked for both commands" in message
         assert f"#1 (on = '{producer_on}')" in message
         assert (
-            "accepted on a command when some earlier export of A also runs for "
-            "that command, or when no earlier export sets A at all"
+            "This reference is accepted on a command when some earlier export "
+            "of A also runs for that command, or when no earlier export sets A "
+            "at all"
         ) in message
         assert "s3cret" not in message and "/x" not in message
 
