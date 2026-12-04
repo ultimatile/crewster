@@ -1,9 +1,12 @@
 """Config manager tests"""
 
+import errno
+import os
 import pytest
 from pathlib import Path
 from pydantic import ValidationError
 
+from config_fixtures import CLUSTER_FIELDS, CLUSTER_TOML, EXTRA_KEY_MESSAGE
 from crewster.config import (
     ClusterConfig,
     EnvConfig,
@@ -20,12 +23,6 @@ from crewster.config import (
     _validate_dq_shell_value,
     _SETUP_TARGETS as SETUP_TARGETS,
 )
-
-
-# A [cluster] table with its required fields, for configs testing other keys.
-_CLUSTER = "[cluster]\nhost = 'h'\nworkdir = '/w'\n"
-# The same table as a parsed dict, for model_validate.
-_CLUSTER_FIELDS = {"host": "h", "workdir": "/w"}
 
 
 def _load(temp_dir: Path, body: str) -> HpcConfig:
@@ -668,19 +665,19 @@ class TestHpcConfig:
         assert config.slurm.options["partition"] == "gpu"
 
     def test_hpc_config_env_defaults_to_empty(self):
-        config = HpcConfig.model_validate({"cluster": _CLUSTER_FIELDS})
+        config = HpcConfig.model_validate({"cluster": CLUSTER_FIELDS})
         assert config.env.setup == []
 
 
 @pytest.mark.parametrize(
     ("model", "valid"),
     [
-        (ClusterConfig, _CLUSTER_FIELDS),
+        (ClusterConfig, CLUSTER_FIELDS),
         (EnvConfig, {}),
         (SyncConfig, {}),
         (SlurmConfig, {}),
         (PjmConfig, {}),
-        (HpcConfig, {"cluster": _CLUSTER_FIELDS}),
+        (HpcConfig, {"cluster": CLUSTER_FIELDS}),
     ],
 )
 def test_config_models_forbid_extra_keys(model, valid):
@@ -704,8 +701,8 @@ class TestUnknownConfigKeys:
             "custom": {"a": 1},
         }
         assert sorted(unknown_config_keys(data)) == [
-            ("custom", "Extra inputs are not permitted"),
-            ("slurm.partition", "Extra inputs are not permitted"),
+            ("custom", EXTRA_KEY_MESSAGE),
+            ("slurm.partition", EXTRA_KEY_MESSAGE),
         ]
 
     def test_partial_template_has_no_unknown_keys(self):
@@ -714,7 +711,7 @@ class TestUnknownConfigKeys:
     def test_keys_inside_wrong_type_section_are_not_inspected(self):
         """``[[slurm]]`` is an invalid value for ``slurm``, so the stray key
         inside it is a type error, not an unknown key."""
-        data = {"cluster": _CLUSTER_FIELDS, "slurm": [{"partition": "gpu"}]}
+        data = {"cluster": CLUSTER_FIELDS, "slurm": [{"partition": "gpu"}]}
         assert unknown_config_keys(data) == []
 
 
@@ -789,14 +786,14 @@ partition = "gpu"
     @pytest.mark.parametrize(
         ("body", "loc"),
         [
-            (_CLUSTER + "shceduler = 'pjm'\n", ("cluster", "shceduler")),
-            (_CLUSTER + "[sync]\nignroe = ['.git']\n", ("sync", "ignroe")),
-            (_CLUSTER + "[slurm]\npartition = 'gpu'\n", ("slurm", "partition")),
-            (_CLUSTER + "[pjm]\nrscgrp = 'small'\n", ("pjm", "rscgrp")),
-            (_CLUSTER + "[env]\nmodules = ['gcc']\n", ("env", "modules")),
-            (_CLUSTER + "[sync.foo]\nbar = 1\n", ("sync", "foo")),
-            (_CLUSTER + "[custom]\nnote = 'x'\n", ("custom",)),
-            ("scheduler = 'pjm'\n" + _CLUSTER, ("scheduler",)),
+            (CLUSTER_TOML + "shceduler = 'pjm'\n", ("cluster", "shceduler")),
+            (CLUSTER_TOML + "[sync]\nignroe = ['.git']\n", ("sync", "ignroe")),
+            (CLUSTER_TOML + "[slurm]\npartition = 'gpu'\n", ("slurm", "partition")),
+            (CLUSTER_TOML + "[pjm]\nrscgrp = 'small'\n", ("pjm", "rscgrp")),
+            (CLUSTER_TOML + "[env]\nmodules = ['gcc']\n", ("env", "modules")),
+            (CLUSTER_TOML + "[sync.foo]\nbar = 1\n", ("sync", "foo")),
+            (CLUSTER_TOML + "[custom]\nnote = 'x'\n", ("custom",)),
+            ("scheduler = 'pjm'\n" + CLUSTER_TOML, ("scheduler",)),
         ],
     )
     def test_load_config_rejects_unknown_key(self, temp_dir, body, loc):
@@ -809,7 +806,7 @@ partition = "gpu"
         """The pre-``options`` [slurm] layout fails on every key it moved."""
         errors = _load_errors(
             temp_dir,
-            _CLUSTER
+            CLUSTER_TOML
             + "[slurm]\npartition = 'gpu'\ntime = '02:00:00'\nmem = '32G'\ngpus = 1\n",
         )
         assert {loc for loc, _ in errors} == {
@@ -821,17 +818,17 @@ partition = "gpu"
 
     def test_load_config_keeps_free_form_maps_open(self, temp_dir):
         """``slurm.options`` keys and ``env.setup`` command keys are values,
-        not fields, so arbitrary names still load."""
+        not fields, so names the schema does not declare still load."""
         config = _load(
             temp_dir,
-            _CLUSTER + "[env]\nsetup = [{mycmd = ['--flag']}]\n"
+            CLUSTER_TOML + "[env]\nsetup = [{mycmd = ['--flag']}]\n"
             "[slurm.options]\nmail-type = 'END'\n",
         )
         assert config.slurm.options == {"mail-type": "END"}
         assert config.env.setup == [{"mycmd": ["--flag"]}]
 
     def test_load_config_without_env_section(self, temp_dir):
-        config = _load(temp_dir, _CLUSTER + "[sync]\nignore = ['.git']\n")
+        config = _load(temp_dir, CLUSTER_TOML + "[sync]\nignore = ['.git']\n")
         assert config.env.setup == []
         assert config.sync.ignore == [".git"]
 
@@ -842,8 +839,12 @@ partition = "gpu"
 
     def test_load_config_file_not_found(self):
         manager = ConfigManager()
-        with pytest.raises(FileNotFoundError):
+        with pytest.raises(FileNotFoundError) as excinfo:
             manager.load_config(Path("/nonexistent/crewster.toml"))
+        # The error names the file and carries a reason, as one from open() would.
+        assert excinfo.value.filename == "/nonexistent/crewster.toml"
+        assert excinfo.value.errno == errno.ENOENT
+        assert excinfo.value.strerror == os.strerror(errno.ENOENT)
 
     def test_load_config_invalid_toml(self, temp_dir):
         config_path = temp_dir / "crewster.toml"

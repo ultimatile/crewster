@@ -1,5 +1,7 @@
 """Configuration management"""
 
+import errno
+import os
 import re
 import shlex
 import tomllib
@@ -438,7 +440,7 @@ class ConfigManager:
         ``ValidationError``.
         """
         if not path.exists():
-            raise FileNotFoundError(f"Config file not found: {path}")
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
 
         with open(path, "rb") as f:
             data = tomllib.load(f)

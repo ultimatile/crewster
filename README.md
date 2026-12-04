@@ -247,7 +247,7 @@ A section or field crewster does not define is an error, e.g.
 `sync.ignroe: Extra inputs are not permitted`, so a misspelled key cannot
 silently leave its setting at the default. The keys inside
 `[slurm.options]` and inside `setup` items (command keys and `export`
-tables) are free-form and are not checked this way.
+tables) have no fixed set of names and are not checked this way.
 
 ### Environment Setup
 

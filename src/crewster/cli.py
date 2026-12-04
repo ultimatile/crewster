@@ -278,8 +278,8 @@ def _apply_xdg_with_filter(src: Path, dst: Path, scheduler: SchedulerChoice) -> 
     consistent with ``--scheduler``, and forces ``cluster.scheduler`` to the
     active value. The source file itself is not modified.
 
-    ``init`` stops with exit 1 before ``dst`` is created when the source cannot
-    be opened, is not UTF-8, or is not valid TOML, or when what is left after
+    This function exits 1 before ``dst`` is created when ``src`` cannot be
+    opened, is not UTF-8, or is not valid TOML, or when what is left after
     that filter has any unknown section or key or any section that is not a
     table. One error names the XDG file, the one that needs editing, and lists
     every such problem. Loading would reject each of these. Other schema

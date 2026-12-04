@@ -9,6 +9,7 @@ import typer
 
 from crewster.main import app
 
+from config_fixtures import CLUSTER_TOML, EXTRA_KEY_MESSAGE
 from rejection_fixtures import (
     PJSTAT_ID_REJECTION_STDERR,
     SACCT_ID_REJECTION_STDERR,
@@ -66,10 +67,6 @@ def test_init_scheduler_rejects_unknown_value(cli_runner, temp_dir, monkeypatch)
     monkeypatch.chdir(temp_dir)
     result = cli_runner.invoke(app, ["init", "--scheduler", "lsf"])
     assert result.exit_code != 0
-
-
-# A [cluster] table with its required fields, for configs testing other keys.
-_CLUSTER_TOML = "[cluster]\nhost = 'test'\nworkdir = '/remote/proj'\n"
 
 
 def _write_xdg(temp_dir, monkeypatch, body: str) -> Path:
@@ -157,31 +154,32 @@ options = [["-L", "node=1"]]
     assert 'scheduler = "slurm"' not in content
 
 
-_EXTRA = "Extra inputs are not permitted"
-
-
 @pytest.mark.parametrize(
     ("body", "expected", "absent"),
     [
         # Unknown keys in the part of the template that init keeps.
         (
-            (_CLUSTER_TOML + '[custom]\nnote = "x"\n').encode(),
-            [f"  custom: {_EXTRA}"],
+            (CLUSTER_TOML + '[custom]\nnote = "x"\n').encode(),
+            [f"  custom: {EXTRA_KEY_MESSAGE}"],
             [],
         ),
         (
-            (_CLUSTER_TOML + '[slurm]\npartition = "gpu"\n').encode(),
-            [f"  slurm.partition: {_EXTRA}"],
+            (CLUSTER_TOML + '[slurm]\npartition = "gpu"\n').encode(),
+            [f"  slurm.partition: {EXTRA_KEY_MESSAGE}"],
             [],
         ),
         # A bare unknown key is reported as unknown, not also as a non-table.
-        (("foo = 1\n" + _CLUSTER_TOML).encode(), [f"  foo: {_EXTRA}"], ["not a table"]),
+        (
+            ("foo = 1\n" + CLUSTER_TOML).encode(),
+            [f"  foo: {EXTRA_KEY_MESSAGE}"],
+            ["not a table"],
+        ),
         # Sections that are not tables, alone and together with an unknown key.
         (b'cluster = "myhpc"\n', ["  cluster: not a table"], []),
         (b'[[slurm]]\npartition = "gpu"\n', ["  slurm: not a table"], []),
         (
             b'sync = 1\n[custom]\nnote = "x"\n',
-            [f"  custom: {_EXTRA}", "  sync: not a table"],
+            [f"  custom: {EXTRA_KEY_MESSAGE}", "  sync: not a table"],
             [],
         ),
         # Templates that cannot be read; None makes the template a directory.
@@ -240,19 +238,23 @@ def test_init_xdg_ignores_stray_key_in_inactive_scheduler(
 ):
     """The inactive scheduler's section is dropped before the check, so a
     stray key there does not stop ``init``."""
-    body = _CLUSTER_TOML + '[pjm]\nrscgrp = "small"\n'
+    body = CLUSTER_TOML + '[pjm]\nrscgrp = "small"\n'
     written = _init_from_xdg(
         cli_runner, temp_dir, monkeypatch, body, "--scheduler", "slurm"
     )
     assert "[pjm" not in written
 
 
-def test_read_error_detail_keeps_errors_without_a_filename_whole():
-    """Only an OSError that names the file is cut down to its reason."""
+def test_read_error_detail_cuts_only_named_errors_with_a_reason():
+    """Only an OSError that names the file and carries a reason is cut down
+    to that reason; any other error is printed whole."""
     named = IsADirectoryError(errno.EISDIR, "Is a directory", "/p/crewster.toml")
     assert cli._read_error_detail(named) == "Is a directory"
     unnamed = OSError(errno.EIO, "Input/output error")
     assert cli._read_error_detail(unnamed) == "[Errno 5] Input/output error"
+    no_reason = OSError("custom failure")
+    no_reason.filename = "/p/crewster.toml"
+    assert cli._read_error_detail(no_reason) == str(no_reason)
 
 
 def test_init_xdg_only_one_section(cli_runner, temp_dir, monkeypatch):
@@ -384,7 +386,7 @@ def test_exec_skips_job_scoped_setup(cli_runner, temp_dir, monkeypatch):
     in the order set -e → cd → setup → user command."""
     monkeypatch.chdir(temp_dir)
     (temp_dir / "crewster.toml").write_text(
-        _CLUSTER_TOML + "[env]\nsetup = [\n"
+        CLUSTER_TOML + "[env]\nsetup = [\n"
         "  {module = 'jobonly', on = 'job'},\n"
         "  {module = 'execonly', on = 'exec'},\n"
         "  {module = 'shared'},\n"
@@ -459,7 +461,7 @@ def test_setup_error_leaves_stdout_empty(capsys):
 
 def test_schema_error_leaves_stdout_empty(temp_dir, capsys):
     path = temp_dir / "crewster.toml"
-    path.write_text(_CLUSTER_TOML + "[env]\nsetup = [{module = 'gcc', on = true}]\n")
+    path.write_text(CLUSTER_TOML + "[env]\nsetup = [{module = 'gcc', on = true}]\n")
     with pytest.raises(typer.Exit):
         cli._load_config(path, None)
     out, err = capsys.readouterr()
@@ -500,7 +502,7 @@ def test_schema_invalid_config_reported_without_traceback(
         cli_runner,
         temp_dir,
         monkeypatch,
-        _CLUSTER_TOML + "[env]\nsetup = [\n"
+        CLUSTER_TOML + "[env]\nsetup = [\n"
         "  {module = 'gcc', on = true},\n"
         "  {export = {TOKEN = 's3cret', N = 1}},\n"
         "]\n",
@@ -521,11 +523,11 @@ def test_unknown_config_key_reported_without_traceback(
         cli_runner,
         temp_dir,
         monkeypatch,
-        _CLUSTER_TOML + "shceduler = 'pjm'\ntoken = 'SECRETVAL'\n",
+        CLUSTER_TOML + "shceduler = 'pjm'\ntoken = 'SECRETVAL'\n",
         ["list"],
     )
-    assert "  cluster.shceduler: Extra inputs are not permitted" in output
-    assert "  cluster.token: Extra inputs are not permitted" in output
+    assert f"  cluster.shceduler: {EXTRA_KEY_MESSAGE}" in output
+    assert f"  cluster.token: {EXTRA_KEY_MESSAGE}" in output
     assert "SECRETVAL" not in output
 
 
