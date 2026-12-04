@@ -405,9 +405,10 @@ def find_config(
         current = parent
 
 
-def unknown_config_keys(data: dict[str, Any]) -> list[str]:
-    """Return the dotted location of every unknown section in ``data``, and of
-    every unknown key in a section that is a table.
+def unknown_config_keys(data: dict[str, Any]) -> list[tuple[str, str]]:
+    """Return ``(location, message)`` for every unknown section in ``data``,
+    and for every unknown key in a section that is a table. The location is
+    dotted and the message is pydantic's, as config loading reports them.
 
     Only keys the schema does not declare are reported. A missing required
     field or an invalid value is left out, so a partial template, such as one
@@ -419,7 +420,7 @@ def unknown_config_keys(data: dict[str, Any]) -> list[str]:
         HpcConfig.model_validate(data)
     except ValidationError as e:
         return [
-            ".".join(str(part) for part in err["loc"])
+            (".".join(str(part) for part in err["loc"]), err["msg"])
             for err in e.errors(include_url=False)
             if err["type"] == "extra_forbidden"
         ]

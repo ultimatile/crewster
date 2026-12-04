@@ -703,7 +703,10 @@ class TestUnknownConfigKeys:
             "slurm": {"partition": "gpu", "options": {"x": "y"}},
             "custom": {"a": 1},
         }
-        assert sorted(unknown_config_keys(data)) == ["custom", "slurm.partition"]
+        assert sorted(unknown_config_keys(data)) == [
+            ("custom", "Extra inputs are not permitted"),
+            ("slurm.partition", "Extra inputs are not permitted"),
+        ]
 
     def test_partial_template_has_no_unknown_keys(self):
         assert unknown_config_keys({"cluster": {"host": "h"}}) == []

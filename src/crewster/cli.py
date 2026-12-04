@@ -290,9 +290,7 @@ def _apply_xdg_with_filter(src: Path, dst: Path, scheduler: SchedulerChoice) -> 
         _exit_invalid_config(src, str(e))
     inactive = "pjm" if scheduler is SchedulerChoice.slurm else "slurm"
     data.pop(inactive, None)
-    problems = [
-        f"{loc}: Extra inputs are not permitted" for loc in unknown_config_keys(data)
-    ]
+    problems = [f"{loc}: {msg}" for loc, msg in unknown_config_keys(data)]
     # A known section that is not a table hides its keys from
     # unknown_config_keys, so it is reported as well.
     problems += [
