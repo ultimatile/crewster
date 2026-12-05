@@ -5,7 +5,7 @@ import sys
 import tomllib
 from enum import Enum
 from pathlib import Path
-from typing import Optional
+from typing import NoReturn, Optional
 
 import tomli_w
 import typer
@@ -13,7 +13,13 @@ from pydantic import ValidationError
 from typing_extensions import Annotated
 
 from .main import app
-from .config import ConfigManager, HpcConfig, SetupTarget, find_config
+from .config import (
+    ConfigManager,
+    HpcConfig,
+    SetupTarget,
+    find_config,
+    unknown_config_keys,
+)
 from .ssh import SSHManager
 from .sync import SyncManager
 from .job import JobManager, JobStatus
@@ -76,9 +82,9 @@ ProjectDirOption = Annotated[
 def _warn_legacy(message: str) -> None:
     """Print a yellow deprecation warning to stderr.
 
-    Matches the unknown-section warning style in ``config.py``. Used only for
-    the implicit legacy config paths (``$HPC_CONFIG`` and ``hpc.toml``
-    discovery); the read-only fallback they support is removed by v1.0.
+    Used only for the legacy config paths (``$HPC_CONFIG`` and ``hpc.toml``
+    discovery); the read-only fallback they support is removed by
+    v1.0.
     """
     print(f"\033[33mWarning: {message}\033[0m", file=sys.stderr)
 
@@ -150,6 +156,32 @@ def _expand_user_path(path: Path, label: str) -> Path:
         raise typer.Exit(1) from None
 
 
+# Reading a config file raises one of these when the file cannot be opened, is
+# not UTF-8, or is not valid TOML.
+_CONFIG_READ_ERRORS = (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError)
+
+
+def _read_error_detail(e: Exception) -> str:
+    # An OSError that names the file would repeat the path the header prints.
+    if isinstance(e, OSError) and e.filename is not None and e.strerror:
+        return e.strerror
+    return str(e)
+
+
+def _exit_invalid_config(path: Path, detail: str | list[str]) -> NoReturn:
+    """Report that the config file at ``path`` cannot be used, and exit 1.
+
+    A string ``detail`` goes on the same line; a list puts each entry on its
+    own indented line.
+    """
+    if isinstance(detail, list):
+        text = ":\n" + "\n".join(f"  {line}" for line in detail)
+    else:
+        text = f": {detail}"
+    print(f"Error: invalid config {path}{text}", file=sys.stderr)
+    raise typer.Exit(1)
+
+
 def _load_config(
     config_path: Optional[Path], project_dir: Optional[Path]
 ) -> tuple[Path, HpcConfig]:
@@ -192,17 +224,20 @@ def _load_config(
         project_root = path.resolve().parent
     try:
         hpc_config = manager.load_config(path)
+    except _CONFIG_READ_ERRORS as e:
+        _exit_invalid_config(path, _read_error_detail(e))
     except ValidationError as e:
         # Location and message only: pydantic's default text repeats the
-        # input, which can print export values.
-        details = "\n".join(
-            f"  {'.'.join(str(part) for part in err['loc'])}: {err['msg']}"
-            for err in e.errors(include_url=False)
+        # input, which can print export values. The whole document is one
+        # HpcConfig, so each location starts at the top of the file, such as
+        # ``slurm.partition``.
+        _exit_invalid_config(
+            path,
+            [
+                f"{'.'.join(str(part) for part in err['loc'])}: {err['msg']}"
+                for err in e.errors(include_url=False)
+            ],
         )
-        # e.title names the model (e.g. PjmConfig), which identifies the TOML
-        # section when the location alone (e.g. submit_options) is ambiguous.
-        print(f"Error: invalid config {path} ({e.title}):\n{details}", file=sys.stderr)
-        raise typer.Exit(1)
     return project_root, hpc_config
 
 
@@ -243,15 +278,35 @@ def _apply_xdg_with_filter(src: Path, dst: Path, scheduler: SchedulerChoice) -> 
     consistent with ``--scheduler``, and forces ``cluster.scheduler`` to the
     active value. The source file itself is not modified.
 
+    This function exits 1 before ``dst`` is created when ``src`` cannot be
+    opened, is not UTF-8, or is not valid TOML, or when what is left after
+    that filter has any unknown section or key or any section that is not a
+    table. One error names the XDG file, the one that needs editing, and lists
+    every such problem. Loading would reject each of these. Other schema
+    errors, such as a missing ``cluster.workdir``, are left to load time, so a
+    partial template is still written.
+
     The destination inherits the source's permission bits so a restrictive
     XDG mode (e.g. ``0o600`` for a file carrying ``env`` export secrets) is
-    not silently relaxed to the umask default — the previous ``shutil.copy``
-    path preserved mode bits, and the rewrite must too.
+    not silently relaxed to the umask default.
     """
-    with open(src, "rb") as f:
-        data = tomllib.load(f)
+    try:
+        with open(src, "rb") as f:
+            data = tomllib.load(f)
+    except _CONFIG_READ_ERRORS as e:
+        _exit_invalid_config(src, _read_error_detail(e))
     inactive = "pjm" if scheduler is SchedulerChoice.slurm else "slurm"
     data.pop(inactive, None)
+    problems = [f"{loc}: {msg}" for loc, msg in unknown_config_keys(data)]
+    # A known section that is not a table hides its keys from
+    # unknown_config_keys, so it is reported as well.
+    problems += [
+        f"{name}: not a table"
+        for name, section in data.items()
+        if name in HpcConfig.model_fields and not isinstance(section, dict)
+    ]
+    if problems:
+        _exit_invalid_config(src, problems)
     data.setdefault("cluster", {})["scheduler"] = scheduler.value
     src_mode = os.stat(src).st_mode & 0o777
     # ``os.open`` with the source mode avoids the exposure window where
