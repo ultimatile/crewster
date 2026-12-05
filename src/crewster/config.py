@@ -1,14 +1,15 @@
 """Configuration management"""
 
+import errno
+import os
 import re
 import shlex
-import sys
 import tomllib
 from pathlib import Path
-from typing import Literal, get_args
+from typing import Any, Literal, get_args
 
 import tomli_w
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 # A setup item is a table with one command key ``{command: args}`` plus an
 # optional ``on`` key naming where the item runs (see ``_SETUP_SCOPES``).
@@ -247,6 +248,8 @@ def build_setup_commands(setup: list[SetupItem], target: SetupTarget) -> list[st
 class ClusterConfig(BaseModel):
     """Cluster connection configuration"""
 
+    model_config = ConfigDict(extra="forbid")
+
     host: str
     workdir: str
     scheduler: str = "slurm"
@@ -279,6 +282,8 @@ class EnvConfig(BaseModel):
 class SyncConfig(BaseModel):
     """Sync configuration"""
 
+    model_config = ConfigDict(extra="forbid")
+
     ignore: list[str] = []
     ignore_push: list[str] = []
     ignore_pull: list[str] = []
@@ -305,6 +310,8 @@ def _validate_submit_options(opts: list[str]) -> list[str]:
 
 class SlurmConfig(BaseModel):
     """Slurm job configuration"""
+
+    model_config = ConfigDict(extra="forbid")
 
     options: dict[str, str | int] = {}
     submit_options: list[str] = []
@@ -333,6 +340,8 @@ class SlurmConfig(BaseModel):
 class PjmConfig(BaseModel):
     """PJM job configuration"""
 
+    model_config = ConfigDict(extra="forbid")
+
     options: list[list[str]] = []
     submit_options: list[str] = []
 
@@ -355,10 +364,21 @@ class PjmConfig(BaseModel):
 
 
 class HpcConfig(BaseModel):
-    """Combined HPC configuration"""
+    """Combined HPC configuration.
+
+    This model and every section model forbid extra keys, so an unknown
+    section or a misspelled or outdated field fails validation instead of
+    being dropped. A dropped key would run the job with a configuration other
+    than the one written. Tables held as values rather than fields —
+    ``slurm.options`` and each ``env.setup`` item, its ``export`` table
+    included — have no fixed set of keys, so this check does not apply to
+    them.
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     cluster: ClusterConfig
-    env: EnvConfig
+    env: EnvConfig = EnvConfig()
     sync: SyncConfig = SyncConfig()
     slurm: SlurmConfig = SlurmConfig()
     pjm: PjmConfig = PjmConfig()
@@ -387,40 +407,45 @@ def find_config(
         current = parent
 
 
-KNOWN_SECTIONS = {"cluster", "env", "sync", "slurm", "pjm"}
+def unknown_config_keys(data: dict[str, Any]) -> list[tuple[str, str]]:
+    """Return ``(location, message)`` for every unknown section in ``data``,
+    and for every unknown key in a known section that is a table. The location is
+    dotted and the message is pydantic's, as config loading reports them.
+
+    Only keys the schema does not declare are reported. A missing required
+    field or an invalid value is left out, so a partial template, such as one
+    without ``cluster.workdir``, yields ``[]``. A section of the wrong type
+    (``[[slurm]]``, say) is such an invalid value, and keys inside it are not
+    inspected.
+    """
+    try:
+        HpcConfig.model_validate(data)
+    except ValidationError as e:
+        return [
+            (".".join(str(part) for part in err["loc"]), err["msg"])
+            for err in e.errors(include_url=False)
+            if err["type"] == "extra_forbidden"
+        ]
+    return []
 
 
 class ConfigManager:
     """TOML configuration file manager"""
 
     def load_config(self, path: Path) -> HpcConfig:
-        """Load configuration from TOML file"""
+        """Load configuration from TOML file.
+
+        The whole parsed document is validated as one ``HpcConfig``, so
+        anything the schema does not accept, unknown keys included, raises
+        ``ValidationError``.
+        """
         if not path.exists():
-            raise FileNotFoundError(f"Config file not found: {path}")
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
 
         with open(path, "rb") as f:
             data = tomllib.load(f)
 
-        unknown = set(data.keys()) - KNOWN_SECTIONS
-        for section in sorted(unknown):
-            print(
-                f"\033[33mWarning: unknown section [{section}] in {path}\033[0m",
-                file=sys.stderr,
-            )
-
-        return HpcConfig(
-            cluster=ClusterConfig(**data["cluster"]),
-            env=EnvConfig(**data.get("env", {})),
-            sync=SyncConfig(**data.get("sync", {})),
-            slurm=SlurmConfig(
-                options=data.get("slurm", {}).get("options", {}),
-                submit_options=data.get("slurm", {}).get("submit_options", []),
-            ),
-            pjm=PjmConfig(
-                options=data.get("pjm", {}).get("options", []),
-                submit_options=data.get("pjm", {}).get("submit_options", []),
-            ),
-        )
+        return HpcConfig.model_validate(data)
 
     def generate_template(self, path: Path, scheduler: str = "slurm") -> None:
         """Generate template configuration file for the given scheduler.
