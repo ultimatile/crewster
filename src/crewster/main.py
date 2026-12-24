@@ -25,11 +25,12 @@ def _generate_skill_reference(cli_app: typer.Typer) -> str:
         opts = [p for p in params if isinstance(p, TyperOption) and p.name != "help"]
         if args:
             for arg in args:
-                type_name = arg.type.name.upper() if arg.type else ""
+                # Only `name` / `metavar` are read: the type and display-name
+                # attributes differ between Typer releases, and installs
+                # resolve the newest Typer rather than the locked one.
+                arg_name = arg.metavar or (arg.name or "").upper()
                 required = " (required)" if arg.required else ""
-                lines.append(
-                    f"- Argument: `{arg.human_readable_name}` {type_name}{required}"
-                )
+                lines.append(f"- Argument: `{arg_name}`{required}")
         if opts:
             for opt in opts:
                 decls = ", ".join(f"`{d}`" for d in opt.opts)
@@ -38,6 +39,7 @@ def _generate_skill_reference(cli_app: typer.Typer) -> str:
         lines.append("")
 
     # Generate config reference from Pydantic models
+    from pydantic import BaseModel
     from pydantic_core import PydanticUndefined
 
     from .config import HpcConfig
@@ -52,8 +54,8 @@ def _generate_skill_reference(cli_app: typer.Typer) -> str:
         lines.append(f"### `[{field_name}]`")
         if doc:
             lines.append(doc)
-        if annotation is not None and hasattr(annotation, "model_fields"):
-            for sub_name, sub_info in annotation.model_fields.items():  # type: ignore[union-attr]
+        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+            for sub_name, sub_info in annotation.model_fields.items():
                 raw = str(sub_info.annotation).replace("typing.", "")
                 # str(str) gives "<class 'str'>", normalize to "str"
                 if raw.startswith("<class '"):

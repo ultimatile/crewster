@@ -25,6 +25,17 @@ def test_help(cli_runner):
     assert "HPC job execution support tool" in result.stdout
 
 
+def test_skill_reference_covers_commands_arguments_and_config(cli_runner):
+    """``--skill`` reads Typer's parameter objects, whose attributes change
+    between Typer releases; the reference must still render in full"""
+    result = cli_runner.invoke(app, ["--skill"])
+    assert result.exit_code == 0
+    assert "### `crewster job-output`" in result.stdout
+    assert "- Argument: `ID` (required)" in result.stdout
+    assert "- `--script`, `-s`: Shell script file to submit" in result.stdout
+    assert "- `host`: str (required)" in result.stdout
+
+
 def test_init_command_exists(cli_runner):
     result = cli_runner.invoke(app, ["init", "--help"])
     assert result.exit_code == 0
