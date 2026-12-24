@@ -15,7 +15,7 @@ def cli_runner():
     # Click before 8.2, which the oldest supported Typer uses, mixes stderr
     # into stdout by default. Later releases have no such parameter.
     if "mix_stderr" in inspect.signature(CliRunner).parameters:
-        return CliRunner(mix_stderr=False)
+        return CliRunner(mix_stderr=False)  # ty: ignore[unknown-argument]
     return CliRunner()
 
 

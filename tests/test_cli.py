@@ -417,15 +417,35 @@ def test_sync_reports_each_failed_direction(
     assert "==> Pu" in result.stdout
 
 
-def _run_failing_sync(
-    temp_dir, redirect: str = "", **streams
+def _run_process(
+    cwd: Path, *args: str, redirect: str = "", path: str | None = None, **streams
 ) -> subprocess.CompletedProcess[str]:
-    """Run ``crewster sync --push`` as a real process whose ``rsync`` exits 23,
-    with the shell redirection ``redirect`` applied to it.
+    """Run ``crewster`` with ``args`` as a real process in ``cwd``, with the
+    shell redirection ``redirect`` applied and ``path`` put first on ``PATH``.
 
     ``CliRunner`` replaces stdout and stderr, so only a real process shows how
-    stdout is buffered. ``PYTHONUNBUFFERED`` would turn that buffering off.
+    they are buffered or what happens when one is closed. ``PYTHONUNBUFFERED``
+    would turn the buffering off.
     """
+    env = dict(os.environ)
+    env.pop("PYTHONUNBUFFERED", None)
+    if path is not None:
+        env["PATH"] = f"{path}{os.pathsep}{env['PATH']}"
+    crewster = [sys.executable, "-c", "from crewster.main import main; main()"]
+    return subprocess.run(
+        ["/bin/sh", "-c", f'exec "$@" {redirect}', "sh", *crewster, *args],
+        cwd=cwd,
+        env=env,
+        text=True,
+        check=False,
+        **streams,
+    )
+
+
+def _run_failing_sync(
+    temp_dir: Path, redirect: str = "", **streams
+) -> subprocess.CompletedProcess[str]:
+    """Run ``crewster sync --push`` as a real process whose ``rsync`` exits 23."""
     (temp_dir / "crewster.toml").write_text(CLUSTER_TOML)
     bin_dir = temp_dir / "bin"
     bin_dir.mkdir()
@@ -433,25 +453,8 @@ def _run_failing_sync(
         script = bin_dir / name
         script.write_text(f"#!/bin/sh\nexit {code}\n")
         script.chmod(0o755)
-    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
-    env.pop("PYTHONUNBUFFERED", None)
-    return subprocess.run(
-        [
-            "/bin/sh",
-            "-c",
-            f'exec "$@" {redirect}',
-            "sh",
-            sys.executable,
-            "-c",
-            "from crewster.main import main; main()",
-            "sync",
-            "--push",
-        ],
-        cwd=temp_dir,
-        env=env,
-        text=True,
-        check=False,
-        **streams,
+    return _run_process(
+        temp_dir, "sync", "--push", redirect=redirect, path=str(bin_dir), **streams
     )
 
 
@@ -484,6 +487,13 @@ def test_error_stays_off_stdout_when_stderr_is_closed(temp_dir):
     assert proc.returncode == 1
     assert proc.stdout.startswith("==> Push")
     assert "Error:" not in proc.stdout
+
+
+def test_legacy_warning_stays_off_stdout_when_stderr_is_closed(temp_dir):
+    (temp_dir / "hpc.toml").write_text(CLUSTER_TOML)
+    proc = _run_process(temp_dir, "list", redirect="2>&-", stdout=subprocess.PIPE)
+    assert proc.returncode == 0
+    assert proc.stdout == "No runs found.\n"
 
 
 def test_submit_command_exists(cli_runner):

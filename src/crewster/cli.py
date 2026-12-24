@@ -1,7 +1,6 @@
 """CLI command definitions"""
 
 import os
-import sys
 import tomllib
 from enum import Enum
 from pathlib import Path
@@ -95,7 +94,7 @@ def _exit_error(message: str) -> NoReturn:
     try:
         print(end="", flush=True)
     finally:
-        # With stderr closed, ``print`` would write to stdout instead.
+        # With stderr closed, ``print(..., file=sys.stderr)`` writes to stdout.
         typer.echo(message, err=True)
     raise typer.Exit(1)
 
@@ -107,7 +106,7 @@ def _warn_legacy(message: str) -> None:
     discovery); the read-only fallback they support is removed by
     v1.0.
     """
-    print(f"\033[33mWarning: {message}\033[0m", file=sys.stderr)
+    typer.secho(f"Warning: {message}", fg=typer.colors.YELLOW, err=True)
 
 
 def _resolve_config_path(
