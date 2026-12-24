@@ -1246,7 +1246,7 @@ def test_legacy_warning_is_yellow_only_on_a_terminal(
 ):
     monkeypatch.chdir(temp_dir)
     (temp_dir / "hpc.toml").write_text(CLUSTER_TOML)
-    # ``color=True`` makes the runner's streams pass for a terminal.
+    # ``color=True`` makes the runner keep color codes, as a terminal does.
     result = cli_runner.invoke(app, ["list"], color=terminal)
     assert result.exit_code == 0
     assert "uses the legacy name 'hpc.toml'" in result.stderr
