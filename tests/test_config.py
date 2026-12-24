@@ -22,6 +22,7 @@ from crewster.config import (
     SyncConfig,
     _validate_dq_shell_value,
     build_setup_commands,
+    error_location,
     find_config,
     unknown_config_keys,
 )
@@ -86,6 +87,23 @@ class TestDqShellValueValidator:
     )
     def test_allows_safe(self, value):
         _validate_dq_shell_value(value)  # must not raise
+
+
+class TestErrorLocation:
+    @pytest.mark.parametrize(
+        ("loc", "expected"),
+        [
+            (("slurm", "partition"), "slurm.partition"),
+            (("env", "setup", 0, "module", "str"), "env.setup.0.module.str"),
+            (("env", "setup", 0, "T=abc", "str"), "env.setup.0.T=....str"),
+            (("env", "T=abc=def"), "env.T=..."),
+            (("=abc",), "=..."),
+            (("T=",), "T=..."),
+            (("",), ""),
+        ],
+    )
+    def test_joins_parts_and_cuts_names_at_equals(self, loc, expected):
+        assert error_location(loc) == expected
 
 
 class TestClusterConfig:
@@ -350,6 +368,74 @@ class TestSetupScope:
         assert message.startswith("Setup item #2")
         assert detail in message
         assert "s3cret" not in message
+
+    @pytest.mark.parametrize(
+        ("command", "expected"),
+        [
+            (
+                {"exports": {"TOKEN": "s3cret"}},
+                "('exports'): a table value is only allowed for 'export'",
+            ),
+            (
+                {"export": ["TOKEN=s3cret"]},
+                "('export'): requires a table of KEY = value pairs",
+            ),
+            (
+                {"export": "TOKEN=s3cret"},
+                "('export'): requires a table of KEY = value pairs",
+            ),
+            (
+                {"export": {"OK": "1", "TOKEN": "s3cret$(id)"}},
+                (
+                    "('export'): Unsafe characters in the value of TOKEN "
+                    "(rendered in a double-quoted shell context): '$'"
+                ),
+            ),
+            (
+                {"export": {"A-B": "s3cret"}},
+                "('export'): Invalid environment variable name: 'A-B'",
+            ),
+            (
+                {"TOKEN": "s3cret"},
+                "('TOKEN'): requires a list of arguments, not a string",
+            ),
+            ({"curl": ["s3cret", ""]}, "('curl'): has an empty argument"),
+            (
+                {"curl": ["s3cret;"]},
+                "('curl'): Shell special characters not allowed: {';'}",
+            ),
+            ({"module": []}, "('module'): requires a spec"),
+            # An assignment written as a name is cut at its first ``=``.
+            (
+                {"export TOKEN=s3cret": []},
+                "('export TOKEN=...'): Shell special characters not allowed: {' '}",
+            ),
+            (
+                {"TOKEN=s3cret=": "x"},
+                "('TOKEN=...'): requires a list of arguments, not a string",
+            ),
+            (
+                {"export": {"TOKEN=s3cret": "x"}},
+                "('export'): Invalid environment variable name: 'TOKEN=...'",
+            ),
+            (
+                {"TOKEN=s3cret": [], "module": "x"},
+                (
+                    "must have exactly one command key besides 'on', "
+                    "got ['TOKEN=...', 'module']"
+                ),
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("on", ["both", "exec", "job"])
+    @pytest.mark.parametrize("target", SETUP_TARGETS)
+    def test_command_errors_name_the_item_without_its_values(
+        self, command, expected, on, target
+    ):
+        config = EnvConfig(
+            setup=[{"module": "gcc/14"}, {**command, "on": on}, {"module": "cuda"}]
+        )
+        assert _setup_error(config, target) == f"Setup item #2 {expected}"
 
     def test_on_key_position_does_not_matter(self):
         config = EnvConfig(setup=[{"on": "job", "module": "gcc/14"}])

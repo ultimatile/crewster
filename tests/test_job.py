@@ -618,15 +618,26 @@ class TestJobManagerTemplate:
         self, mock_ssh_manager, sample_config
     ):
         """A maliciously-named local subdir must not escape the quoted `cd`;
-        the render choke point validates the combined job_workdir."""
+        the render choke point validates the combined job_workdir, and its
+        error shows that path."""
         manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
         from crewster.run import RunConfig
 
         run = RunConfig(run_id="test_run", cmd="echo hi", status="pending")
-        with pytest.raises(ValueError, match="Unsafe characters"):
+        with pytest.raises(ValueError, match="Unsafe characters") as excinfo:
             manager._render_job_script(
                 run, cwd_relative=Path('a"; touch /tmp/pwned; echo "b')
             )
+        assert "job workdir '/scratch/user/proj/a\"; touch" in str(excinfo.value)
+
+    def test_submit_job_unsafe_workdir_error_shows_path(
+        self, mock_ssh_manager, sample_config
+    ):
+        sample_config.cluster.workdir = "/scratch/$(id)/proj"
+        manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
+        with pytest.raises(ValueError, match="Unsafe characters") as excinfo:
+            manager.submit_job("echo hi")
+        assert "job workdir '/scratch/$(id)/proj'" in str(excinfo.value)
 
     def test_render_job_script_pjm_emits_pjm_output_directives(self, mock_ssh_manager):
         """PJM jobs must emit ``#PJM -o`` / ``#PJM -e`` for the bookkeeping

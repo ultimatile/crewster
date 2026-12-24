@@ -165,7 +165,7 @@ class JobManager:
         # cwd_relative path — so validate the final combined string here. A
         # ClusterConfig field validator alone would miss the override (assigned
         # directly onto the model) and the cwd_relative component.
-        _validate_dq_shell_value(job_workdir, label="job workdir")
+        _validate_dq_shell_value(job_workdir, label=f"job workdir {job_workdir!r}")
         run_dir = f"{workdir}/.crewster/runs/{run.run_id}"
         options = (
             self.config.pjm.options
@@ -219,7 +219,7 @@ class JobManager:
         # Validated for the same reason as in _render_job_script: workdir is
         # rendered into `cd "<workdir>"`. This legacy path has no cwd_relative
         # component, so the resolved workdir is the full job working directory.
-        _validate_dq_shell_value(workdir, label="job workdir")
+        _validate_dq_shell_value(workdir, label=f"job workdir {workdir!r}")
         run_dir = f"{workdir}/.crewster/runs/job"
         options = (
             self.config.pjm.options
