@@ -75,14 +75,14 @@ class TestErrorHandling:
     def test_sync_without_config(self, cli_runner, temp_dir, monkeypatch):
         monkeypatch.chdir(temp_dir)
         result = cli_runner.invoke(app, ["sync"])
-        assert result.exit_code != 0
-        assert "Config file not found" in result.stdout
+        assert result.exit_code == 1
+        assert "Config file not found" in result.stderr
 
     def test_submit_without_config(self, cli_runner, temp_dir, monkeypatch):
         monkeypatch.chdir(temp_dir)
         result = cli_runner.invoke(app, ["submit", "python train.py"])
-        assert result.exit_code != 0
-        assert "Config file not found" in result.stdout
+        assert result.exit_code == 1
+        assert "Config file not found" in result.stderr
 
     def test_status_without_config(self, cli_runner, temp_dir, monkeypatch):
         monkeypatch.chdir(temp_dir)
@@ -93,7 +93,9 @@ class TestErrorHandling:
         monkeypatch.chdir(temp_dir)
         cli_runner.invoke(app, ["init"])
         result = cli_runner.invoke(app, ["status"])
-        assert result.exit_code != 0
+        assert result.exit_code == 1
+        assert "Please specify a run_id or job_id" in result.stderr
+        assert result.stdout == ""
 
     def test_init_does_not_overwrite(self, cli_runner, temp_dir, monkeypatch):
         monkeypatch.chdir(temp_dir)
