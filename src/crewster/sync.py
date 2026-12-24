@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import HpcConfig
-from .ssh import SSHError, SSHManager
+from .ssh import COMMAND_ERRORS, SSHError, SSHManager
 
 
 @dataclass
@@ -42,7 +42,7 @@ class SyncManager:
             if result.returncode == 0:
                 return result.stdout.strip()
             return None
-        except (OSError, UnicodeDecodeError):
+        except COMMAND_ERRORS:
             return None
 
     def has_uncommitted_changes(self, path: Path) -> bool:
@@ -67,7 +67,7 @@ class SyncManager:
                 check=False,
             )
             return len(result.stdout.strip()) > 0
-        except (OSError, UnicodeDecodeError):
+        except COMMAND_ERRORS:
             return False
 
     def _build_rsync_command(
@@ -156,7 +156,7 @@ class SyncManager:
             workdir = self._resolve_remote_workdir()
             self.ssh_manager.run_command("test", ["-d", workdir])
             return True
-        except (SSHError, OSError, UnicodeDecodeError):
+        except (SSHError, *COMMAND_ERRORS):
             return False
 
     def ensure_remote_dir(self) -> None:

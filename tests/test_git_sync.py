@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from command_error_fixtures import COMMAND_ERROR_CASES
 
 from crewster.config import ClusterConfig, EnvConfig, HpcConfig, SlurmConfig
 from crewster.ssh import SSHManager
@@ -66,6 +67,14 @@ class TestGitStatus:
         ):
             mock_run.return_value = MagicMock(returncode=0, stdout=" M test.py\n")
             assert manager.has_uncommitted_changes(Path("/fake/repo")) is True
+
+    @pytest.mark.parametrize("error", COMMAND_ERROR_CASES)
+    def test_git_command_error(self, mock_ssh_manager, sample_config, temp_dir, error):
+        (temp_dir / ".git").mkdir()
+        manager = SyncManager(ssh_manager=mock_ssh_manager, config=sample_config)
+        with patch("crewster.sync.subprocess.run", side_effect=error):
+            assert manager.get_git_commit(temp_dir) is None
+            assert manager.has_uncommitted_changes(temp_dir) is False
 
     def test_not_git_repo(self, mock_ssh_manager, sample_config):
         manager = SyncManager(ssh_manager=mock_ssh_manager, config=sample_config)

@@ -3,6 +3,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from command_error_fixtures import COMMAND_ERROR_CASES
 from rejection_fixtures import SACCT_ID_REJECTION_STDERR
 
 from crewster.ssh import SSHError, SSHManager
@@ -49,6 +50,12 @@ class TestSSHManagerConnection:
         manager = SSHManager(host="myhpc")
         with patch("subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(returncode=1)
+            assert manager.test_connection() is False
+
+    @pytest.mark.parametrize("error", COMMAND_ERROR_CASES)
+    def test_test_connection_false_on_command_error(self, error):
+        manager = SSHManager(host="myhpc")
+        with patch("subprocess.run", side_effect=error):
             assert manager.test_connection() is False
 
 

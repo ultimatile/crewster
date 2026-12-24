@@ -6,6 +6,11 @@ import shlex
 import subprocess
 from dataclasses import dataclass
 
+# What ``subprocess.run`` raises when it cannot return a result: OSError when
+# the command cannot be started, ValueError when an argument holds a NUL byte or
+# the captured output cannot be decoded (UnicodeDecodeError is a ValueError).
+COMMAND_ERRORS = (OSError, ValueError)
+
 
 class SSHError(Exception):
     """SSH operation error.
@@ -94,7 +99,7 @@ class SSHManager:
                 check=False,
             )
             return result.returncode == 0
-        except (OSError, UnicodeDecodeError):
+        except COMMAND_ERRORS:
             return False
 
     def run_script(self, script: str) -> int:
