@@ -100,7 +100,7 @@ def _exit_error(message: str) -> NoReturn:
 
 
 def _warn_legacy(message: str) -> None:
-    """Print a yellow deprecation warning to stderr.
+    """Print a deprecation warning to stderr, in yellow on a terminal.
 
     Used only for the legacy config paths (``$HPC_CONFIG`` and ``hpc.toml``
     discovery); the read-only fallback they support is removed by

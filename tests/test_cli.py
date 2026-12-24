@@ -1240,6 +1240,20 @@ def test_resolve_legacy_env_warns(temp_dir, monkeypatch, capsys):
     assert "HPC_CONFIG" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("terminal", [True, False])
+def test_legacy_warning_is_yellow_only_on_a_terminal(
+    cli_runner, temp_dir, monkeypatch, terminal
+):
+    monkeypatch.chdir(temp_dir)
+    (temp_dir / "hpc.toml").write_text(CLUSTER_TOML)
+    # ``color=True`` makes the runner's streams pass for a terminal.
+    result = cli_runner.invoke(app, ["list"], color=terminal)
+    assert result.exit_code == 0
+    assert "uses the legacy name 'hpc.toml'" in result.stderr
+    assert ("\033[33mWarning: " in result.stderr) == terminal
+    assert ("\033" in result.stderr) == terminal
+
+
 def test_resolve_explicit_config_never_warns(temp_dir, monkeypatch, capsys):
     """An explicit --config path is used verbatim and never warns,
     even when its basename is the legacy hpc.toml."""
