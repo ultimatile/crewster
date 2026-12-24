@@ -14,6 +14,7 @@ from .config import (
     ConfigManager,
     HpcConfig,
     SetupTarget,
+    error_location,
     find_config,
     unknown_config_keys,
 )
@@ -251,7 +252,7 @@ def _load_config(
         _exit_invalid_config(
             path,
             [
-                f"{'.'.join(str(part) for part in err['loc'])}: {err['msg']}"
+                f"{error_location(err['loc'])}: {err['msg']}"
                 for err in e.errors(include_url=False)
             ],
         )

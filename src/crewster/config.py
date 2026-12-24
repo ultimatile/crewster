@@ -38,6 +38,29 @@ _SETUP_SCOPES: dict[str, frozenset[SetupTarget]] = {
 SHELL_SPECIAL = set(";|&`$<>\\'\"\n ")
 
 
+def _shown_name(name: str) -> str:
+    """Return a name from the config as an error message may print it.
+
+    A name is cut after its first ``=``, whitespace or shell special character.
+    An assignment or a whole command line written where a name belongs, such as
+    ``{"TOKEN=abc" = []}`` or ``{"login --password abc" = []}``, can hold a
+    credential after that point.
+    """
+    for i, char in enumerate(name):
+        if char == "=" or char.isspace() or char in SHELL_SPECIAL:
+            return f"{name[: i + 1]}..."
+    return name
+
+
+def error_location(loc: tuple[int | str, ...]) -> str:
+    """Join a pydantic error location with dots, such as ``slurm.partition``.
+
+    Its parts include names from the config, so each is cut as ``_shown_name``
+    describes.
+    """
+    return ".".join(_shown_name(str(part)) for part in loc)
+
+
 def _validate_arg(arg: str, *, allow_space: bool = False) -> None:
     # ``allow_space`` is set for ``module`` / ``spack`` specs: a spec is one
     # logical unit that legitimately contains spaces (``boost@1.0 ~mpi
@@ -78,19 +101,24 @@ def _validate_dq_shell_value(value: str, label: str = "value") -> None:
     See the module comment above for why a whitelist (strip simple variable
     references, then forbid residual shell-active characters) is required
     rather than a blocklist of ``$(`` / backtick.
+
+    The error shows ``label`` and the unsafe characters, not the whole value,
+    because the value can be a credential. A caller whose value is safe to print
+    puts it in ``label``.
     """
     residual = _SAFE_VAR_REF.sub("", value)
     if bad := _DQ_FORBIDDEN & set(residual):
         raise ValueError(
             f"Unsafe characters in {label} (rendered in a double-quoted shell "
-            f"context): {''.join(sorted(bad))!r} in {value!r}"
+            f"context): {''.join(sorted(bad))!r}"
         )
 
 
-def _validate_export_value(value: str) -> None:
+def _validate_export_value(key: str, value: str) -> None:
     """Reject export values that could execute a command while still allowing
-    simple variable references such as ``${SLURM_CPUS_PER_TASK}``."""
-    _validate_dq_shell_value(value, label="export value")
+    simple variable references such as ``${SLURM_CPUS_PER_TASK}``. The error
+    names the variable ``key``."""
+    _validate_dq_shell_value(value, label=f"the value of {key}")
 
 
 # POSIX environment variable name. A name that is not a valid shell identifier
@@ -101,7 +129,7 @@ _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
 def _validate_export_key(key: str) -> None:
     if not _ENV_NAME.match(key):
-        raise ValueError(f"Invalid environment variable name: {key!r}")
+        raise ValueError(f"Invalid environment variable name: {_shown_name(key)!r}")
 
 
 def _render_setup_item(cmd: str, args: SetupArgs) -> list[str]:
@@ -119,24 +147,26 @@ def _render_setup_item(cmd: str, args: SetupArgs) -> list[str]:
 
     A table value is accepted only for ``export``; for any other command it is a
     configuration error rather than a silently mishandled item.
+
+    An argument or export value can be a credential, so errors show at most the
+    characters rejected in it. ``build_setup_commands`` adds the item's position
+    and command name to each error.
     """
     _validate_arg(cmd)
     if cmd == "export":
         if not isinstance(args, dict):
-            raise ValueError(
-                f"'export' requires a table of KEY = value pairs: {args!r}"
-            )
+            raise ValueError("requires a table of KEY = value pairs")
         lines = []
         for key, value in args.items():
             _validate_export_key(key)
-            _validate_export_value(value)
+            _validate_export_value(key, value)
             lines.append(f'export {key}="{value}"')
         return lines
     if isinstance(args, dict):
         # ValueError, not TypeError: the CLI reports invalid setup by catching
         # ValueError, so a TypeError would surface as a traceback.
         raise ValueError(  # noqa: TRY004
-            f"A table value is only allowed for 'export', not {cmd!r}: {args!r}"
+            "a table value is only allowed for 'export'"
         )
     allow_space = cmd in {"module", "spack"}
     # A bare string is the single-spec form for module / spack only; a
@@ -144,16 +174,14 @@ def _render_setup_item(cmd: str, args: SetupArgs) -> list[str]:
     # are unambiguous (``"-s unlimited"`` would otherwise be one arg).
     if isinstance(args, str):
         if not allow_space:
-            raise ValueError(
-                f"{cmd!r} requires a list of arguments, not a string: {args!r}"
-            )
+            raise ValueError("requires a list of arguments, not a string")
         args_list = [args]
     else:
         args_list = args
     # Reject empty tokens rather than silently dropping them, so a typo like
     # ``["", "boost"]`` fails loudly instead of rendering a partial command.
     if any(not a for a in args_list):
-        raise ValueError(f"{cmd!r} has an empty argument: {args!r}")
+        raise ValueError("has an empty argument")
     for a in args_list:
         _validate_arg(a, allow_space=allow_space)
     if cmd in {"module", "spack"}:
@@ -161,7 +189,7 @@ def _render_setup_item(cmd: str, args: SetupArgs) -> list[str]:
         # would emit a bare ``load`` that errors on the remote, so reject it
         # rather than ship a malformed command.
         if not args_list:
-            raise ValueError(f"{cmd!r} requires a spec: {args!r}")
+            raise ValueError("requires a spec")
         quoted_args = " ".join(shlex.quote(a) for a in args_list)
         return [f"{cmd} load {quoted_args}"]
     parts = [shlex.quote(cmd)] + [shlex.quote(a) for a in args_list]
@@ -236,10 +264,15 @@ def build_setup_commands(setup: list[SetupItem], target: SetupTarget) -> list[st
         if len(command) != 1:
             raise ValueError(
                 f"Setup item #{position} must have exactly one command key "
-                f"besides 'on', got {sorted(command)!r}"
+                f"besides 'on', got {[_shown_name(c) for c in sorted(command)]!r}"
             )
         cmd, args = next(iter(command.items()))
-        rendered = _render_setup_item(cmd, args)
+        try:
+            rendered = _render_setup_item(cmd, args)
+        except ValueError as e:
+            raise ValueError(
+                f"Setup item #{position} ({_shown_name(cmd)!r}): {e}"
+            ) from e
         parsed.append((position, scope, targets, cmd, args))
         if target in targets:
             cmds.extend(rendered)
@@ -411,8 +444,9 @@ def find_config(
 
 def unknown_config_keys(data: dict[str, Any]) -> list[tuple[str, str]]:
     """Return ``(location, message)`` for every unknown section in ``data``,
-    and for every unknown key in a known section that is a table. The location is
-    dotted and the message is pydantic's, as config loading reports them.
+    and for every unknown key in a known section that is a table. The location
+    comes from ``error_location`` and the message is pydantic's, as config loading
+    reports them.
 
     Only keys the schema does not declare are reported. A missing required
     field or an invalid value is left out, so a partial template, such as one
@@ -424,7 +458,7 @@ def unknown_config_keys(data: dict[str, Any]) -> list[tuple[str, str]]:
         HpcConfig.model_validate(data)
     except ValidationError as e:
         return [
-            (".".join(str(part) for part in err["loc"]), err["msg"])
+            (error_location(err["loc"]), err["msg"])
             for err in e.errors(include_url=False)
             if err["type"] == "extra_forbidden"
         ]
