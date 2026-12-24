@@ -1104,6 +1104,8 @@ _FINAL_STATES_OTHER_THAN_COMPLETED = pytest.mark.parametrize(
     ("status", "message"),
     [
         (JobStatus.FAILED, "Job finished: FAILED"),
+        (JobStatus.CANCELLED, "Job finished: CANCELLED"),
+        (JobStatus.TIMEOUT, "Job finished: TIMEOUT"),
         (JobStatus.UNKNOWN, "final state unknown"),
     ],
 )
