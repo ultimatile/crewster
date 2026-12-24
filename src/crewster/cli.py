@@ -95,6 +95,7 @@ def _exit_error(message: str) -> NoReturn:
     try:
         print(end="", flush=True)
     finally:
+        # With stderr closed, ``print`` would write to stdout instead.
         typer.echo(message, err=True)
     raise typer.Exit(1)
 

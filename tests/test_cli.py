@@ -218,15 +218,13 @@ def test_init_xdg_rejects_bad_template(
     else:
         user_cfg.write_bytes(body)
     result = cli_runner.invoke(app, ["init"])
-    assert result.exit_code == 1
-    assert f"Error: invalid config {user_cfg}:" in result.stderr
+    assert_error(result, f"Error: invalid config {user_cfg}:")
     assert result.stderr.count(str(user_cfg)) == 1
     for text in expected:
         assert text in result.stderr
     for text in absent:
         assert text not in result.stderr
     assert not (temp_dir / "crewster.toml").exists()
-    assert_no_traceback(result)
 
 
 def _init_from_xdg(cli_runner, temp_dir, monkeypatch, body: str, *args: str) -> str:
@@ -419,8 +417,11 @@ def test_sync_reports_each_failed_direction(
     assert "==> Pu" in result.stdout
 
 
-def _run_failing_sync(temp_dir, **streams) -> subprocess.CompletedProcess[str]:
-    """Run ``crewster sync --push`` as a real process whose ``rsync`` exits 23.
+def _run_failing_sync(
+    temp_dir, redirect: str = "", **streams
+) -> subprocess.CompletedProcess[str]:
+    """Run ``crewster sync --push`` as a real process whose ``rsync`` exits 23,
+    with the shell redirection ``redirect`` applied to it.
 
     ``CliRunner`` replaces stdout and stderr, so only a real process shows how
     stdout is buffered. ``PYTHONUNBUFFERED`` would turn that buffering off.
@@ -436,6 +437,10 @@ def _run_failing_sync(temp_dir, **streams) -> subprocess.CompletedProcess[str]:
     env.pop("PYTHONUNBUFFERED", None)
     return subprocess.run(
         [
+            "/bin/sh",
+            "-c",
+            f'exec "$@" {redirect}',
+            "sh",
             sys.executable,
             "-c",
             "from crewster.main import main; main()",
@@ -472,6 +477,13 @@ def test_error_printed_when_stdout_reader_is_gone(temp_dir):
         os.close(write_end)
     assert proc.returncode == 1
     assert "Error: rsync failed with exit code 23" in proc.stderr
+
+
+def test_error_stays_off_stdout_when_stderr_is_closed(temp_dir):
+    proc = _run_failing_sync(temp_dir, redirect="2>&-", stdout=subprocess.PIPE)
+    assert proc.returncode == 1
+    assert proc.stdout.startswith("==> Push")
+    assert "Error:" not in proc.stdout
 
 
 def test_submit_command_exists(cli_runner):
@@ -553,12 +565,9 @@ def test_invalid_setup_fails_before_ssh_or_run_creation(
     ):
         result = cli_runner.invoke(app, argv)
 
-    assert result.exit_code == 1
-    assert (
-        "Error: invalid [env].setup: Setup item #1: 'on' must be one of"
-        in result.stderr
+    assert_error(
+        result, "Error: invalid [env].setup: Setup item #1: 'on' must be one of"
     )
-    assert_no_traceback(result)
     assert not (temp_dir / ".crewster").exists()
 
 
@@ -599,9 +608,7 @@ def _config_load_failure(
     else:
         config_path.write_text(body)
     result = cli_runner.invoke(app, argv)
-    assert result.exit_code == 1
-    assert "Error: invalid config" in result.stderr
-    assert_no_traceback(result)
+    assert_error(result, "Error: invalid config")
     return result.stderr
 
 
