@@ -25,10 +25,10 @@ def _generate_skill_reference(cli_app: typer.Typer) -> str:
         opts = [p for p in params if isinstance(p, TyperOption) and p.name != "help"]
         if args:
             for arg in args:
-                # Only `name` / `metavar` are read: the type and display-name
-                # attributes differ between Typer releases, and installs
-                # resolve the newest Typer rather than the locked one.
-                arg_name = arg.metavar or (arg.name or "").upper()
+                # Do not read the argument's type or display-name attributes:
+                # they differ between Typer releases, and `uv tool install`
+                # ignores uv.lock, so users can have any supported release.
+                arg_name = (arg.name or "").upper()
                 required = " (required)" if arg.required else ""
                 lines.append(f"- Argument: `{arg_name}`{required}")
         if opts:
