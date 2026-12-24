@@ -1,11 +1,10 @@
 """Scheduler unit tests."""
 
 import pytest
+from rejection_fixtures import PJSTAT_ID_REJECTION_STDERR, SACCT_ID_REJECTION_STDERR
 
 from crewster.scheduler import PJM, JobDetail, JobStatus, SchedulerError, Slurm
 from crewster.ssh import SSHError
-
-from rejection_fixtures import PJSTAT_ID_REJECTION_STDERR, SACCT_ID_REJECTION_STDERR
 
 
 class TestSlurmStatusCmd:
@@ -326,8 +325,10 @@ class TestIsJobIdRejection:
             # The phrase without sacct's `fatal:` prefix (e.g. echoed by a
             # site wrapper inside otherwise-transient diagnostics) must not
             # classify as rejection.
-            "wrapper: Bad job/step specified mentioned in prior run\n"
-            "ssh: connection reset\n",
+            (
+                "wrapper: Bad job/step specified mentioned in prior run\n"
+                "ssh: connection reset\n"
+            ),
         ],
         ids=["empty", "transport", "slurmdbd-outage", "phrase-no-prefix"],
     )
@@ -348,8 +349,10 @@ class TestIsJobIdRejection:
             # per-line, so a multi-line stderr mixing an unrelated
             # 0211-coded failure with a stray "Invalid jobid" mention
             # must not classify as rejection.
-            "[ERR.] PJM 0211 pjstat some other failure.\n"
-            "wrapper: Invalid jobid mentioned elsewhere\n",
+            (
+                "[ERR.] PJM 0211 pjstat some other failure.\n"
+                "wrapper: Invalid jobid mentioned elsewhere\n"
+            ),
         ],
         ids=["empty", "transport", "code-only", "phrase-only", "split-lines"],
     )
@@ -616,12 +619,10 @@ class TestSchedulerOutputDirectiveContract:
         wants_err = error
         for directive in directives:
             sub = directive.replace("%j", job_id)
-            if " --output=" in sub or sub.endswith(".out") or " -o " in sub:
-                if not wants_err:
-                    return sub.split("=", 1)[1] if "=" in sub else sub.split()[-1]
-            if " --error=" in sub or sub.endswith(".err") or " -e " in sub:
-                if wants_err:
-                    return sub.split("=", 1)[1] if "=" in sub else sub.split()[-1]
+            is_out = " --output=" in sub or sub.endswith(".out") or " -o " in sub
+            is_err = " --error=" in sub or sub.endswith(".err") or " -e " in sub
+            if (is_err and wants_err) or (is_out and not wants_err):
+                return sub.split("=", 1)[1] if "=" in sub else sub.split()[-1]
         raise AssertionError(f"no matching directive: {directives}")
 
     def test_slurm_directive_path_matches_output_path(self):

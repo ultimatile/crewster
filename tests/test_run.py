@@ -5,8 +5,8 @@ from unittest.mock import patch
 
 import pytest
 
-from crewster.run import RunManager, RunConfig
-from crewster.config import HpcConfig, ClusterConfig, EnvConfig, SlurmConfig
+from crewster.config import ClusterConfig, EnvConfig, HpcConfig, SlurmConfig
+from crewster.run import RunConfig, RunManager
 
 
 @pytest.fixture

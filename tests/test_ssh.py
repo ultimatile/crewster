@@ -1,12 +1,11 @@
 """SSH manager tests"""
 
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
-
-from crewster.ssh import SSHManager, SSHError
-
 from rejection_fixtures import SACCT_ID_REJECTION_STDERR
+
+from crewster.ssh import SSHError, SSHManager
 
 
 class TestSSHManagerInit:

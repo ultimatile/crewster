@@ -2,21 +2,20 @@
 
 import errno
 from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 import typer
-
-from crewster.main import app
-
 from config_fixtures import CLUSTER_TOML, EXTRA_KEY_MESSAGE
 from rejection_fixtures import (
     PJSTAT_ID_REJECTION_STDERR,
     SACCT_ID_REJECTION_STDERR,
     make_ssh_failure,
 )
+
 from crewster import cli  # register commands
 from crewster.config import ClusterConfig, EnvConfig, HpcConfig
+from crewster.main import app
 
 
 def test_help(cli_runner):
@@ -1303,7 +1302,7 @@ def test_project_dir_with_env_config(cli_runner, temp_dir, monkeypatch, env_var)
 def test_config_expands_tilde(cli_runner, temp_dir, monkeypatch):
     """A literal tilde in --config (unexpanded by the shell) is expanded,
     matching the --project-dir behavior on the same command line"""
-    config, project = _project_dir_layout(temp_dir)
+    _config, project = _project_dir_layout(temp_dir)
     monkeypatch.setenv("HOME", str(temp_dir))
     monkeypatch.chdir(project)
     result, call_args = _sync_rsync_args(

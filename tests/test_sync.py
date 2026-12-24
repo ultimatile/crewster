@@ -1,12 +1,12 @@
 """Sync manager tests"""
 
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
-from crewster.sync import SyncManager, SyncResult
+from crewster.config import ClusterConfig, EnvConfig, HpcConfig, SlurmConfig, SyncConfig
 from crewster.ssh import SSHManager
-from crewster.config import HpcConfig, ClusterConfig, EnvConfig, SlurmConfig, SyncConfig
+from crewster.sync import SyncManager, SyncResult
 
 
 @pytest.fixture

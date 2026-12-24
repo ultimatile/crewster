@@ -6,7 +6,6 @@ from pathlib import Path
 from jinja2 import Template
 
 from .config import HpcConfig, _validate_dq_shell_value
-from .ssh import CommandResult, SSHError, SSHManager
 from .run import RunConfig
 from .scheduler import (
     JobDetail,
@@ -15,6 +14,7 @@ from .scheduler import (
     SchedulerError,
     get_scheduler,
 )
+from .ssh import CommandResult, SSHError, SSHManager
 
 
 def _resolve_home_path(ssh_manager, path: str) -> str:
