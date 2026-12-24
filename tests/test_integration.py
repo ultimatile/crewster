@@ -1,10 +1,9 @@
 """Integration tests for HPC CLI"""
 
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
-
-from crewster.main import app
 from crewster import cli  # noqa: F401
+from crewster.main import app
 
 
 class TestEndToEndWorkflow:

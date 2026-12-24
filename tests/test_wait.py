@@ -4,15 +4,15 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from crewster.job import JobManager, JobStatus
-from crewster.ssh import SSHError, SSHManager
 from crewster.config import (
-    HpcConfig,
     ClusterConfig,
     EnvConfig,
+    HpcConfig,
     PjmConfig,
     SlurmConfig,
 )
+from crewster.job import JobManager, JobStatus
+from crewster.ssh import SSHError, SSHManager
 
 
 @pytest.fixture

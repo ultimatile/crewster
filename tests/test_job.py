@@ -4,17 +4,16 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-
-from crewster.job import JobManager, JobStatus, _extract_prologue_directives
-from crewster.scheduler import JobDetail, JobIdRejectedError, SchedulerError
-from crewster.ssh import SSHManager, SSHError
-from crewster.config import HpcConfig, ClusterConfig, EnvConfig, SlurmConfig, PjmConfig
-
 from rejection_fixtures import (
     PJSTAT_ID_REJECTION_STDERR,
     SACCT_ID_REJECTION_STDERR,
     make_ssh_failure,
 )
+
+from crewster.config import ClusterConfig, EnvConfig, HpcConfig, PjmConfig, SlurmConfig
+from crewster.job import JobManager, JobStatus, _extract_prologue_directives
+from crewster.scheduler import JobDetail, JobIdRejectedError, SchedulerError
+from crewster.ssh import SSHError, SSHManager
 
 
 @pytest.fixture

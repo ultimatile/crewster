@@ -1,10 +1,9 @@
 """Run management - tracking job executions"""
 
 import tomllib
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
 
 import tomli_w
 
@@ -18,9 +17,9 @@ class RunConfig:
     run_id: str
     cmd: str
     status: str
-    job_id: Optional[str] = None
-    git_commit: Optional[str] = None
-    created_at: Optional[str] = None
+    job_id: str | None = None
+    git_commit: str | None = None
+    created_at: str | None = None
 
 
 class RunManager:
@@ -45,7 +44,7 @@ class RunManager:
         short_hash = uuid.uuid4().hex[:6]
         return f"{timestamp}_{short_hash}"
 
-    def create_run(self, cmd: str, git_commit: Optional[str] = None) -> RunConfig:
+    def create_run(self, cmd: str, git_commit: str | None = None) -> RunConfig:
         """Create a new run with generated ID"""
         run_id = self._generate_run_id()
         run_dir = self.runs_dir / run_id
@@ -100,7 +99,7 @@ class RunManager:
                     runs.append(self.load_run_meta(run_dir.name))
         return runs
 
-    def find_run_by_job_id(self, job_id: str) -> Optional[RunConfig]:
+    def find_run_by_job_id(self, job_id: str) -> RunConfig | None:
         """Find run by job ID"""
         for run in self.list_runs():
             if run.job_id == job_id:

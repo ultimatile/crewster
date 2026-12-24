@@ -1,12 +1,14 @@
 """Sync manager tests"""
 
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
+from command_error_fixtures import COMMAND_ERROR_CASES
+from rejection_fixtures import make_ssh_failure
 
-from crewster.sync import SyncManager, SyncResult
+from crewster.config import ClusterConfig, EnvConfig, HpcConfig, SlurmConfig, SyncConfig
 from crewster.ssh import SSHManager
-from crewster.config import HpcConfig, ClusterConfig, EnvConfig, SlurmConfig, SyncConfig
+from crewster.sync import SyncManager, SyncResult
 
 
 @pytest.fixture
@@ -147,3 +149,20 @@ class TestRemoteDir:
         mock_ssh_manager.run_command.assert_called_once_with(
             "test", ["-d", "/scratch/user/proj"]
         )
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(
+                make_ssh_failure("", cmd="test -d /scratch/user/proj"),
+                id="dir-missing",
+            ),
+            *COMMAND_ERROR_CASES,
+        ],
+    )
+    def test_remote_dir_exists_false_when_check_fails(
+        self, mock_ssh_manager, sample_config, error
+    ):
+        mock_ssh_manager.run_command.side_effect = error
+        manager = SyncManager(ssh_manager=mock_ssh_manager, config=sample_config)
+        assert manager.remote_dir_exists() is False

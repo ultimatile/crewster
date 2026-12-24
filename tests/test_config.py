@@ -2,26 +2,28 @@
 
 import errno
 import os
-import pytest
+import tomllib
 from pathlib import Path
+
+import pytest
+from config_fixtures import CLUSTER_FIELDS, CLUSTER_TOML, EXTRA_KEY_MESSAGE
 from pydantic import ValidationError
 
-from config_fixtures import CLUSTER_FIELDS, CLUSTER_TOML, EXTRA_KEY_MESSAGE
+from crewster.config import _SETUP_TARGETS as SETUP_TARGETS
 from crewster.config import (
     ClusterConfig,
-    EnvConfig,
-    SlurmConfig,
-    PjmConfig,
-    HpcConfig,
-    SyncConfig,
     ConfigManager,
+    EnvConfig,
+    HpcConfig,
+    PjmConfig,
     SetupItem,
     SetupTarget,
+    SlurmConfig,
+    SyncConfig,
+    _validate_dq_shell_value,
     build_setup_commands,
     find_config,
     unknown_config_keys,
-    _validate_dq_shell_value,
-    _SETUP_TARGETS as SETUP_TARGETS,
 )
 
 
@@ -93,7 +95,7 @@ class TestClusterConfig:
         assert config.workdir == "/scratch/user/proj"
 
     def test_cluster_config_missing_host_raises(self):
-        with pytest.raises(Exception):
+        with pytest.raises(ValidationError):
             ClusterConfig.model_validate({"workdir": "/scratch/user/proj"})
 
 
@@ -850,7 +852,7 @@ partition = "gpu"
         config_path = temp_dir / "crewster.toml"
         config_path.write_text("invalid toml [[[")
         manager = ConfigManager()
-        with pytest.raises(Exception):
+        with pytest.raises(tomllib.TOMLDecodeError):
             manager.load_config(config_path)
 
     def test_generate_template(self, temp_dir):

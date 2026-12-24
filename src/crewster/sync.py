@@ -3,10 +3,9 @@
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 from .config import HpcConfig
-from .ssh import SSHManager
+from .ssh import COMMAND_ERRORS, SSHError, SSHManager
 
 
 @dataclass
@@ -25,7 +24,7 @@ class SyncManager:
         self.ssh_manager = ssh_manager
         self.config = config
 
-    def get_git_commit(self, path: Path, short: bool = False) -> Optional[str]:
+    def get_git_commit(self, path: Path, short: bool = False) -> str | None:
         """Get current git commit hash"""
         try:
             # Check if path itself is a git repo
@@ -37,11 +36,13 @@ class SyncManager:
             if short:
                 cmd.append("--short")
             cmd.append("HEAD")
-            result = subprocess.run(cmd, cwd=path, capture_output=True, text=True)
+            result = subprocess.run(
+                cmd, cwd=path, capture_output=True, text=True, check=False
+            )
             if result.returncode == 0:
                 return result.stdout.strip()
             return None
-        except Exception:
+        except COMMAND_ERRORS:
             return None
 
     def has_uncommitted_changes(self, path: Path) -> bool:
@@ -63,9 +64,10 @@ class SyncManager:
                 ],
                 capture_output=True,
                 text=True,
+                check=False,
             )
             return len(result.stdout.strip()) > 0
-        except Exception:
+        except COMMAND_ERRORS:
             return False
 
     def _build_rsync_command(
@@ -127,13 +129,13 @@ class SyncManager:
             local_path, dry_run=True, reverse=False, use_checksum=use_checksum
         )
         cmd.append("--itemize-changes")
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
         targets = []
         for line in result.stdout.splitlines():
             if not line:
                 continue
             # <f = file sent, cd = directory created, .d = directory updated
-            if line[0] == "<" or line.startswith("cd") or line.startswith(".d"):
+            if line[0] == "<" or line.startswith(("cd", ".d")):
                 parts = line.split(None, 1)
                 if len(parts) == 2:
                     targets.append(parts[1])
@@ -154,7 +156,7 @@ class SyncManager:
             workdir = self._resolve_remote_workdir()
             self.ssh_manager.run_command("test", ["-d", workdir])
             return True
-        except Exception:
+        except (SSHError, *COMMAND_ERRORS):
             return False
 
     def ensure_remote_dir(self) -> None:
@@ -169,7 +171,7 @@ class SyncManager:
         cmd = self._build_rsync_command(
             local_path, dry_run, reverse=False, use_checksum=use_checksum
         )
-        result = subprocess.run(cmd)
+        result = subprocess.run(cmd, check=False)
         return SyncResult(
             success=result.returncode == 0,
             dry_run=dry_run,
@@ -198,7 +200,7 @@ class SyncManager:
             extra_excludes=extra_excludes,
             use_checksum=use_checksum,
         )
-        result = subprocess.run(cmd)
+        result = subprocess.run(cmd, check=False)
         return SyncResult(
             success=result.returncode == 0,
             dry_run=dry_run,

@@ -4,6 +4,7 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
+from typing import ClassVar
 
 from .ssh import SSHError
 
@@ -385,7 +386,7 @@ class PJM(Scheduler):
     # future caller that reads the map directly still classifies it as a
     # terminal state, but normal status resolution goes through
     # ``parse_status``.
-    _STATUS_MAP = {
+    _STATUS_MAP: ClassVar[dict[str, JobStatus]] = {
         "ACC": JobStatus.PENDING,
         "QUE": JobStatus.PENDING,
         "RNA": JobStatus.PENDING,

@@ -133,7 +133,9 @@ def _render_setup_item(cmd: str, args: SetupArgs) -> list[str]:
             lines.append(f'export {key}="{value}"')
         return lines
     if isinstance(args, dict):
-        raise ValueError(
+        # ValueError, not TypeError: the CLI reports invalid setup by catching
+        # ValueError, so a TypeError would surface as a traceback.
+        raise ValueError(  # noqa: TRY004
             f"A table value is only allowed for 'export', not {cmd!r}: {args!r}"
         )
     allow_space = cmd in {"module", "spack"}

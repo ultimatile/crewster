@@ -5,7 +5,11 @@ import re
 import shlex
 import subprocess
 from dataclasses import dataclass
-from typing import Optional
+
+# What ``subprocess.run`` raises when it cannot return a result: OSError when
+# the command cannot be started, ValueError when an argument holds a NUL byte or
+# the captured output cannot be decoded (UnicodeDecodeError is a ValueError).
+COMMAND_ERRORS = (OSError, ValueError)
 
 
 class SSHError(Exception):
@@ -38,7 +42,7 @@ class SSHManager:
     def __init__(
         self,
         host: str,
-        user: Optional[str] = None,
+        user: str | None = None,
         use_control_master: bool = True,
     ):
         self._validate_target_component("host", host)
@@ -92,9 +96,10 @@ class SSHManager:
                 self._build_ssh_command("exit 0"),
                 capture_output=True,
                 text=True,
+                check=False,
             )
             return result.returncode == 0
-        except Exception:
+        except COMMAND_ERRORS:
             return False
 
     def run_script(self, script: str) -> int:
@@ -106,14 +111,15 @@ class SSHManager:
             self._build_ssh_command("bash -s"),
             input=script,
             text=True,
+            check=False,
         )
         return result.returncode
 
     def run_command(
         self,
         cmd: str,
-        args: Optional[list[str]] = None,
-        input_text: Optional[str] = None,
+        args: list[str] | None = None,
+        input_text: str | None = None,
     ) -> CommandResult:
         """Execute command on remote host"""
         if args is None:
@@ -126,6 +132,7 @@ class SSHManager:
             self._build_ssh_command(command),
             capture_output=True,
             text=True,
+            check=False,
             input=input_text,
         )
 
@@ -153,7 +160,7 @@ class SSHManager:
     def run_streaming(
         self,
         cmd: str,
-        args: Optional[list[str]] = None,
+        args: list[str] | None = None,
     ) -> int:
         """Execute command on remote host, streaming stdout/stderr to terminal.
 
@@ -175,7 +182,7 @@ class SSHManager:
         command = " ".join(quoted_parts)
 
         try:
-            result = subprocess.run(self._build_ssh_command(command))
+            result = subprocess.run(self._build_ssh_command(command), check=False)
         except KeyboardInterrupt:
             return 130
         return result.returncode

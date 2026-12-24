@@ -5,14 +5,12 @@ import sys
 import tomllib
 from enum import Enum
 from pathlib import Path
-from typing import NoReturn, Optional
+from typing import Annotated, NoReturn
 
 import tomli_w
 import typer
 from pydantic import ValidationError
-from typing_extensions import Annotated
 
-from .main import app
 from .config import (
     ConfigManager,
     HpcConfig,
@@ -20,11 +18,12 @@ from .config import (
     find_config,
     unknown_config_keys,
 )
-from .ssh import SSHManager
-from .sync import SyncManager
 from .job import JobManager, JobStatus
+from .main import app
 from .run import RunManager
 from .scheduler import JobDetail, JobIdRejectedError, SchedulerError
+from .ssh import SSHManager
+from .sync import SyncManager
 
 
 class SchedulerChoice(str, Enum):
@@ -53,7 +52,7 @@ class DetailMode(str, Enum):
 
 # Type alias for config option
 ConfigOption = Annotated[
-    Optional[Path],
+    Path | None,
     typer.Option(
         "--config",
         "-c",
@@ -64,10 +63,10 @@ ConfigOption = Annotated[
     ),
 ]
 WorkdirOption = Annotated[
-    Optional[str], typer.Option("--workdir", "-w", help="Override remote workdir")
+    str | None, typer.Option("--workdir", "-w", help="Override remote workdir")
 ]
 ProjectDirOption = Annotated[
-    Optional[Path],
+    Path | None,
     typer.Option(
         "--project-dir",
         help=(
@@ -90,7 +89,7 @@ def _warn_legacy(message: str) -> None:
 
 
 def _resolve_config_path(
-    config_path: Optional[Path],
+    config_path: Path | None,
     walk_up: bool = True,
     allow_legacy: bool = True,
 ) -> tuple[Path, bool]:
@@ -183,7 +182,7 @@ def _exit_invalid_config(path: Path, detail: str | list[str]) -> NoReturn:
 
 
 def _load_config(
-    config_path: Optional[Path], project_dir: Optional[Path]
+    config_path: Path | None, project_dir: Path | None
 ) -> tuple[Path, HpcConfig]:
     """Resolve and load config, returning the project root and the config.
 
@@ -459,11 +458,12 @@ def _setup_commands_or_exit(hpc_config: HpcConfig, target: SetupTarget) -> list[
 @app.command(name="exec")
 def exec_cmd(
     cmd: str = typer.Argument(None),
-    script: Path = typer.Option(
-        None, "--script", "-s", help="Shell script file to execute"
-    ),
+    script: Annotated[
+        Path | None,
+        typer.Option("--script", "-s", help="Shell script file to execute"),
+    ] = None,
     workdir: Annotated[
-        Optional[str], typer.Option("--workdir", help="Override remote workdir")
+        str | None, typer.Option("--workdir", help="Override remote workdir")
     ] = None,
     config: ConfigOption = None,
     project_dir: ProjectDirOption = None,
@@ -522,12 +522,13 @@ def exec_cmd(
 @app.command()
 def submit(
     cmd: str = typer.Argument(None),
-    script: Path = typer.Option(
-        None, "--script", "-s", help="Shell script file to submit"
-    ),
+    script: Annotated[
+        Path | None,
+        typer.Option("--script", "-s", help="Shell script file to submit"),
+    ] = None,
     wait: bool = typer.Option(False, "--wait", "-w", help="Wait for job completion"),
     workdir: Annotated[
-        Optional[str], typer.Option("--workdir", help="Override remote workdir")
+        str | None, typer.Option("--workdir", help="Override remote workdir")
     ] = None,
     config: ConfigOption = None,
     project_dir: ProjectDirOption = None,
@@ -635,11 +636,13 @@ def _print_detail_fields(d: JobDetail, indent: str) -> None:
 @app.command()
 def status(
     id: str = typer.Argument(None),
-    detail: DetailMode = typer.Option(
-        DetailMode.summary,
-        "--detail",
-        help="For array / het jobs: 'summary' (aggregate line) or 'tasks' (per-task blocks)",
-    ),
+    detail: Annotated[
+        DetailMode,
+        typer.Option(
+            "--detail",
+            help="For array / het jobs: 'summary' (aggregate line) or 'tasks' (per-task blocks)",
+        ),
+    ] = DetailMode.summary,
     config: ConfigOption = None,
     project_dir: ProjectDirOption = None,
 ):
