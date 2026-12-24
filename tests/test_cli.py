@@ -1,5 +1,6 @@
 """CLI command tests"""
 
+import ast
 import errno
 import os
 import subprocess
@@ -360,6 +361,33 @@ options = [["-L", "node=1"]]
     assert user_cfg.read_text() == before
 
 
+def _write_config(directory: Path, extra: str = "") -> Path:
+    """Write ``CLUSTER_TOML`` followed by ``extra`` to ``crewster.toml`` in
+    ``directory``, and return the file's path."""
+    path = directory / "crewster.toml"
+    path.write_text(CLUSTER_TOML + extra)
+    return path
+
+
+def test_minimal_config_is_not_inlined() -> None:
+    """No string in this file repeats the start of ``CLUSTER_TOML``, except
+    ``_INVALID_SETUP_TOML``, which needs a ``~`` workdir."""
+    head = CLUSTER_TOML.partition("workdir")[0]
+    # A head that matches nothing would let the scan below pass on any copy.
+    assert head in _INVALID_SETUP_TOML
+
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    copies = [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and head in node.value
+        and node.value != _INVALID_SETUP_TOML
+    ]
+    assert not copies, f"use _write_config or CLUSTER_TOML instead, at lines {copies}"
+
+
 def test_sync_command_exists(cli_runner):
     result = cli_runner.invoke(app, ["sync", "--help"])
     assert result.exit_code == 0
@@ -373,7 +401,7 @@ def test_sync_requires_config(cli_runner, temp_dir, monkeypatch):
 
 def test_sync_rejects_push_with_pull(cli_runner, temp_dir, monkeypatch):
     monkeypatch.chdir(temp_dir)
-    (temp_dir / "crewster.toml").write_text(CLUSTER_TOML)
+    _write_config(temp_dir)
     result = cli_runner.invoke(app, ["sync", "--push", "--pull"])
     assert_error(result, "Error: cannot use --push and --pull together")
 
@@ -400,7 +428,7 @@ def test_sync_reports_each_failed_direction(
     """Every failed direction gets its own error line on stderr, while the
     progress lines stay on stdout."""
     monkeypatch.chdir(temp_dir)
-    (temp_dir / "crewster.toml").write_text(CLUSTER_TOML)
+    _write_config(temp_dir)
     codes = iter(rsync_codes)
 
     def fake_run(cmd, **kwargs):
@@ -446,7 +474,7 @@ def _run_failing_sync(
     temp_dir: Path, redirect: str = "", **streams
 ) -> subprocess.CompletedProcess[str]:
     """Run ``crewster sync --push`` as a real process whose ``rsync`` exits 23."""
-    (temp_dir / "crewster.toml").write_text(CLUSTER_TOML)
+    _write_config(temp_dir)
     bin_dir = temp_dir / "bin"
     bin_dir.mkdir()
     for name, code in (("ssh", 0), ("rsync", 23)):
@@ -510,7 +538,7 @@ def test_submit_requires_config(cli_runner, temp_dir, monkeypatch):
 @pytest.mark.parametrize("command", ["exec", "submit"])
 def test_requires_cmd_or_script(cli_runner, temp_dir, monkeypatch, command):
     monkeypatch.chdir(temp_dir)
-    (temp_dir / "crewster.toml").write_text(CLUSTER_TOML)
+    _write_config(temp_dir)
     result = cli_runner.invoke(app, [command])
     assert_error(result, "Error: provide a command or --script")
 
@@ -518,7 +546,7 @@ def test_requires_cmd_or_script(cli_runner, temp_dir, monkeypatch, command):
 @pytest.mark.parametrize("command", ["exec", "submit"])
 def test_script_not_found(cli_runner, temp_dir, monkeypatch, command):
     monkeypatch.chdir(temp_dir)
-    (temp_dir / "crewster.toml").write_text(CLUSTER_TOML)
+    _write_config(temp_dir)
     result = cli_runner.invoke(app, [command, "--script", "nonexistent.sh"])
     assert_error(result, "Script not found: nonexistent.sh")
 
@@ -527,12 +555,13 @@ def test_exec_skips_job_scoped_setup(cli_runner, temp_dir, monkeypatch):
     """`exec` runs items scoped `exec` or `both` and skips `on = "job"` ones,
     in the order set -e → cd → setup → user command."""
     monkeypatch.chdir(temp_dir)
-    (temp_dir / "crewster.toml").write_text(
-        CLUSTER_TOML + "[env]\nsetup = [\n"
+    _write_config(
+        temp_dir,
+        "[env]\nsetup = [\n"
         "  {module = 'jobonly', on = 'job'},\n"
         "  {module = 'execonly', on = 'exec'},\n"
         "  {module = 'shared'},\n"
-        "]\n"
+        "]\n",
     )
     scripts: list[str] = []
 
@@ -594,8 +623,7 @@ def test_setup_error_leaves_stdout_empty(capsys):
 
 
 def test_schema_error_leaves_stdout_empty(temp_dir, capsys):
-    path = temp_dir / "crewster.toml"
-    path.write_text(CLUSTER_TOML + "[env]\nsetup = [{module = 'gcc', on = true}]\n")
+    path = _write_config(temp_dir, "[env]\nsetup = [{module = 'gcc', on = true}]\n")
     with pytest.raises(typer.Exit):
         cli._load_config(path, None)
     out, err = capsys.readouterr()
@@ -1166,7 +1194,7 @@ def test_submit_warns_of_uncommitted_changes_on_stdout(
     """The warning qualifies the ``Git commit:`` line, so both stay on the same
     stream and a saved stdout keeps them together."""
     monkeypatch.chdir(temp_dir)
-    (temp_dir / "crewster.toml").write_text(CLUSTER_TOML)
+    _write_config(temp_dir)
 
     with (
         patch("crewster.cli.JobManager") as MockJobManager,
@@ -1325,9 +1353,7 @@ def test_init_with_legacy_env_writes_crewster(cli_runner, temp_dir, monkeypatch)
 
 def test_walk_up_finds_config(cli_runner, temp_dir, monkeypatch):
     """Walk-up discovery finds crewster.toml in parent directory"""
-    (temp_dir / "crewster.toml").write_text(
-        "[cluster]\nhost = 'test'\nworkdir = '/tmp'"
-    )
+    _write_config(temp_dir)
     child = temp_dir / "runs" / "bench1"
     child.mkdir(parents=True)
     monkeypatch.chdir(child)
@@ -1338,9 +1364,7 @@ def test_walk_up_finds_config(cli_runner, temp_dir, monkeypatch):
 
 def test_sync_uses_project_root(cli_runner, temp_dir, monkeypatch):
     """sync uses project root (crewster.toml location) as local path, not CWD"""
-    (temp_dir / "crewster.toml").write_text(
-        "[cluster]\nhost = 'test'\nworkdir = '/tmp'"
-    )
+    _write_config(temp_dir)
     child = temp_dir / "runs" / "bench1"
     child.mkdir(parents=True)
     monkeypatch.chdir(child)
@@ -1356,8 +1380,7 @@ def _project_dir_layout(temp_dir) -> tuple[Path, Path]:
     ``project/``. Returns (config file, project dir)."""
     config_dir = temp_dir / "configs"
     config_dir.mkdir()
-    config = config_dir / "crewster.toml"
-    config.write_text("[cluster]\nhost = 'test'\nworkdir = '/tmp'")
+    config = _write_config(config_dir)
     project = temp_dir / "project"
     project.mkdir()
     return config, project
@@ -1557,9 +1580,7 @@ def test_submit_cwd_relative_outside_project_dir_falls_back(
 
 def test_init_does_not_walk_up(cli_runner, temp_dir, monkeypatch):
     """init creates crewster.toml in CWD, does not walk up"""
-    (temp_dir / "crewster.toml").write_text(
-        "[cluster]\nhost = 'test'\nworkdir = '/tmp'"
-    )
+    _write_config(temp_dir)
     child = temp_dir / "subdir"
     child.mkdir()
     monkeypatch.chdir(child)
@@ -1579,9 +1600,7 @@ def _setup_run_meta(temp_dir, run_id="r1", job_id: str | None = "12345678"):
     """Write crewster.toml + a fake run meta so a command can look up the run.
 
     ``job_id=None`` leaves the job ID out of the meta."""
-    (temp_dir / "crewster.toml").write_text(
-        "[cluster]\nhost = 'test'\nworkdir = '/tmp'\n"
-    )
+    _write_config(temp_dir)
     runs_dir = temp_dir / ".crewster" / "runs" / run_id
     runs_dir.mkdir(parents=True)
     (runs_dir / "meta.toml").write_text(
