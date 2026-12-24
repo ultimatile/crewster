@@ -83,7 +83,7 @@ def _exit_error(message: str) -> NoReturn:
     The commands report their own errors through here, so a caller that
     captures stdout gets only the command's output. The final job state that
     ``wait`` and ``submit --wait`` print is output, not an error, even when
-    they exit 1 because the job did not complete.
+    they exit 1 because that state is not COMPLETED.
 
     A failed stdout flush does not suppress ``message``. Its ``OSError`` then
     propagates, and Typer exits 1 if it is a broken pipe.

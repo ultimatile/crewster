@@ -1100,7 +1100,7 @@ def test_status_empty_detail_list_falls_back(cli_runner, temp_dir, monkeypatch):
     assert "Job 12345678: PENDING" in result.stdout
 
 
-_INCOMPLETE_JOB_CASES = pytest.mark.parametrize(
+_FINAL_STATES_OTHER_THAN_COMPLETED = pytest.mark.parametrize(
     ("status", "message"),
     [
         (JobStatus.FAILED, "Job finished: FAILED"),
@@ -1109,12 +1109,12 @@ _INCOMPLETE_JOB_CASES = pytest.mark.parametrize(
 )
 
 
-@_INCOMPLETE_JOB_CASES
-def test_wait_reports_incomplete_job_and_exits_nonzero(
+@_FINAL_STATES_OTHER_THAN_COMPLETED
+def test_wait_reports_final_state_and_exits_nonzero(
     cli_runner, temp_dir, monkeypatch, status, message
 ):
-    """A job that did not complete makes ``wait`` exit non-zero, but its final
-    state is the command's output, so it stays on stdout. That includes
+    """Any final state other than COMPLETED makes ``wait`` exit non-zero, but it
+    is the command's output, so it stays on stdout. That includes
     JobStatus.UNKNOWN, which wait_for_job returns when it exhausts its retry
     budget (https://github.com/ultimatile/crewster/issues/24)."""
     monkeypatch.chdir(temp_dir)
@@ -1138,8 +1138,8 @@ def test_wait_reports_incomplete_job_and_exits_nonzero(
     assert run.status == status.value.lower()
 
 
-@_INCOMPLETE_JOB_CASES
-def test_submit_wait_reports_incomplete_job_and_exits_nonzero(
+@_FINAL_STATES_OTHER_THAN_COMPLETED
+def test_submit_wait_reports_final_state_and_exits_nonzero(
     cli_runner, temp_dir, monkeypatch, status, message
 ):
     """The submit ``--wait`` path reports the final state like the standalone
