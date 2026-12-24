@@ -99,10 +99,13 @@ class TestErrorLocation:
             (("env", "T=abc=def"), "env.T=..."),
             (("=abc",), "=..."),
             (("T=",), "T=..."),
+            (("slurm", "login --password abc"), "slurm.login ..."),
+            (("a\tb",), "a\t..."),
+            (("a;b",), "a;..."),
             (("",), ""),
         ],
     )
-    def test_joins_parts_and_cuts_names_at_equals(self, loc, expected):
+    def test_joins_parts_and_cuts_names(self, loc, expected):
         assert error_location(loc) == expected
 
 
@@ -405,10 +408,14 @@ class TestSetupScope:
                 "('curl'): Shell special characters not allowed: {';'}",
             ),
             ({"module": []}, "('module'): requires a spec"),
-            # An assignment written as a name is cut at its first ``=``.
+            # A name that holds an assignment or a command line is cut.
             (
                 {"export TOKEN=s3cret": []},
-                "('export TOKEN=...'): Shell special characters not allowed: {' '}",
+                "('export ...'): Shell special characters not allowed: {' '}",
+            ),
+            (
+                {"login --password s3cret": []},
+                "('login ...'): Shell special characters not allowed: {' '}",
             ),
             (
                 {"TOKEN=s3cret=": "x"},

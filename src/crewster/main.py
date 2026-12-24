@@ -2,7 +2,11 @@
 
 import typer
 
-app = typer.Typer(help="HPC job execution support tool")
+# Typer releases before 0.23 print local variables in tracebacks by default. The
+# loaded config is one of them, and its export values can be credentials.
+app = typer.Typer(
+    help="HPC job execution support tool", pretty_exceptions_show_locals=False
+)
 
 
 def _generate_skill_reference(cli_app: typer.Typer) -> str:

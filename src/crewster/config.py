@@ -41,12 +41,15 @@ SHELL_SPECIAL = set(";|&`$<>\\'\"\n ")
 def _shown_name(name: str) -> str:
     """Return a name from the config as an error message may print it.
 
-    A name is cut at its first ``=``. An assignment written where a name
-    belongs, such as ``{"export TOKEN=abc" = []}``, has its value there, and the
-    value can be a credential.
+    A name is cut after its first ``=``, whitespace or shell special character.
+    An assignment or a whole command line written where a name belongs, such as
+    ``{"TOKEN=abc" = []}`` or ``{"login --password abc" = []}``, can hold a
+    credential after that point.
     """
-    head, eq, _ = name.partition("=")
-    return f"{head}=..." if eq else name
+    for i, char in enumerate(name):
+        if char == "=" or char.isspace() or char in SHELL_SPECIAL:
+            return f"{name[: i + 1]}..."
+    return name
 
 
 def error_location(loc: tuple[int | str, ...]) -> str:
@@ -99,8 +102,9 @@ def _validate_dq_shell_value(value: str, label: str = "value") -> None:
     references, then forbid residual shell-active characters) is required
     rather than a blocklist of ``$(`` / backtick.
 
-    The error names the value by ``label`` only, because the value can be a
-    credential. A caller whose value is safe to print puts it in ``label``.
+    The error shows ``label`` and the unsafe characters, not the whole value,
+    because the value can be a credential. A caller whose value is safe to print
+    puts it in ``label``.
     """
     residual = _SAFE_VAR_REF.sub("", value)
     if bad := _DQ_FORBIDDEN & set(residual):
@@ -144,9 +148,9 @@ def _render_setup_item(cmd: str, args: SetupArgs) -> list[str]:
     A table value is accepted only for ``export``; for any other command it is a
     configuration error rather than a silently mishandled item.
 
-    Errors leave out ``args``, which can hold credentials, and do not name the
-    command, because ``build_setup_commands`` adds the item's position and
-    command name.
+    An argument or export value can be a credential, so errors show at most the
+    characters rejected in it. ``build_setup_commands`` adds the item's position
+    and command name to each error.
     """
     _validate_arg(cmd)
     if cmd == "export":

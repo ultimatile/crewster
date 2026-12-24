@@ -190,7 +190,7 @@ options = [["-L", "node=1"]]
             [f"  foo: {EXTRA_KEY_MESSAGE}"],
             ["not a table"],
         ),
-        # An assignment written as a key is cut at its first ``=``.
+        # An assignment written as a key is cut.
         (
             (CLUSTER_TOML + '[env]\n"TOKEN=s3cret" = "x"\n').encode(),
             [f"  env.TOKEN=...: {EXTRA_KEY_MESSAGE}"],
@@ -595,14 +595,26 @@ def _fail_if_called(*args, **kwargs):
 
 
 @pytest.mark.parametrize("argv", [["exec", "hostname"], ["submit", "hostname"]])
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (_INVALID_SETUP_TOML, "Setup item #1: 'on' must be one of"),
+        (
+            CLUSTER_TOML
+            + "[env]\nsetup = [{exports = {TOKEN = 's3cret'}, on = 'job'}]\n",
+            "Setup item #1 ('exports'): a table value is only allowed for 'export'",
+        ),
+    ],
+)
 def test_invalid_setup_fails_before_ssh_or_run_creation(
-    cli_runner, temp_dir, monkeypatch, argv
+    cli_runner, temp_dir, monkeypatch, argv, body, expected
 ):
-    """An invalid setup list is reported as a one-line error and exit 1, with
-    no SSH round trip (the `~` workdir would otherwise trigger one) and no
-    local run directory."""
+    """An invalid setup list is reported as a one-line error that does not print
+    export values, and exit 1, with no SSH round trip (the `~` workdir of
+    ``_INVALID_SETUP_TOML`` would otherwise trigger one) and no local run
+    directory."""
     monkeypatch.chdir(temp_dir)
-    (temp_dir / "crewster.toml").write_text(_INVALID_SETUP_TOML)
+    (temp_dir / "crewster.toml").write_text(body)
 
     with (
         patch("crewster.ssh.SSHManager.run_command", _fail_if_called),
@@ -610,21 +622,9 @@ def test_invalid_setup_fails_before_ssh_or_run_creation(
     ):
         result = cli_runner.invoke(app, argv)
 
-    assert_error(
-        result, "Error: invalid [env].setup: Setup item #1: 'on' must be one of"
-    )
-    assert not (temp_dir / ".crewster").exists()
-
-
-@pytest.mark.parametrize("argv", [["exec", "hostname"], ["submit", "hostname"]])
-def test_setup_error_does_not_print_values(cli_runner, temp_dir, monkeypatch, argv):
-    monkeypatch.chdir(temp_dir)
-    _write_config(
-        temp_dir, "[env]\nsetup = [{exports = {TOKEN = 's3cret'}, on = 'job'}]\n"
-    )
-    result = cli_runner.invoke(app, argv)
-    assert_error(result, "Error: invalid [env].setup: Setup item #1 ('exports'): ")
+    assert_error(result, f"Error: invalid [env].setup: {expected}")
     assert "s3cret" not in result.stderr
+    assert not (temp_dir / ".crewster").exists()
 
 
 @pytest.mark.parametrize("argv", [["exec", "hostname"], ["submit", "hostname"]])
@@ -635,7 +635,7 @@ def test_setup_error_does_not_print_values(cli_runner, temp_dir, monkeypatch, ar
         ('{export = {"TOKEN=s3cret" = 1}}', "env.setup.0.export.str: "),
     ],
 )
-def test_schema_error_cuts_names_at_equals(
+def test_schema_error_cuts_assignment_in_name(
     cli_runner, temp_dir, monkeypatch, argv, setup, location
 ):
     output = _config_load_failure(
@@ -648,6 +648,22 @@ def test_schema_error_cuts_names_at_equals(
     assert location in output
     assert "TOKEN=..." in output
     assert "s3cret" not in output
+
+
+def test_traceback_does_not_print_config_values(temp_dir):
+    """An uncaught error, here a failing ``ssh``, prints a traceback without the
+    loaded config. Typer 0.23 and later leave local variables out by default, so
+    only an older release shows whether crewster turns them off."""
+    _write_config(temp_dir, "[env]\nsetup = [{export = {TOKEN = 's3cret'}}]\n")
+    ssh = temp_dir / "ssh"
+    ssh.write_text("#!/bin/sh\nexit 255\n")
+    ssh.chmod(0o755)
+    result = _run_process(
+        temp_dir, "submit", "hostname", path=str(temp_dir), capture_output=True
+    )
+    assert result.returncode == 1
+    assert "SSH command failed (exit 255)" in result.stderr
+    assert "s3cret" not in result.stdout + result.stderr
 
 
 def test_setup_error_leaves_stdout_empty(capsys):
