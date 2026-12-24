@@ -1,7 +1,6 @@
 """CLI command definitions"""
 
 import os
-import sys
 import tomllib
 from enum import Enum
 from pathlib import Path
@@ -78,14 +77,36 @@ ProjectDirOption = Annotated[
 ]
 
 
+def _exit_error(message: str) -> NoReturn:
+    """Print ``message`` to stderr and exit 1.
+
+    The commands report their own errors through here, so a caller that
+    captures stdout gets only the command's output. The final job state that
+    ``wait`` and ``submit --wait`` print is output, not an error, even when
+    they exit 1 because that state is not COMPLETED.
+
+    A failed stdout flush does not suppress ``message``. Its ``OSError`` then
+    propagates, and Typer exits 1 if it is a broken pipe.
+    """
+    # Stdout is block-buffered when redirected and stderr is not, so without
+    # the flush ``> log 2>&1`` records the error above the progress lines
+    # printed before it.
+    try:
+        print(end="", flush=True)
+    finally:
+        # With stderr closed, ``print(..., file=sys.stderr)`` writes to stdout.
+        typer.echo(message, err=True)
+    raise typer.Exit(1)
+
+
 def _warn_legacy(message: str) -> None:
-    """Print a yellow deprecation warning to stderr.
+    """Print a deprecation warning to stderr, in yellow on a terminal.
 
     Used only for the legacy config paths (``$HPC_CONFIG`` and ``hpc.toml``
     discovery); the read-only fallback they support is removed by
     v1.0.
     """
-    print(f"\033[33mWarning: {message}\033[0m", file=sys.stderr)
+    typer.secho(f"Warning: {message}", fg=typer.colors.YELLOW, err=True)
 
 
 def _resolve_config_path(
@@ -151,8 +172,7 @@ def _expand_user_path(path: Path, label: str) -> Path:
     try:
         return path.expanduser()
     except RuntimeError:
-        print(f"Cannot expand user in {label}: {path}")
-        raise typer.Exit(1) from None
+        _exit_error(f"Cannot expand user in {label}: {path}")
 
 
 # Reading a config file raises one of these when the file cannot be opened, is
@@ -177,8 +197,7 @@ def _exit_invalid_config(path: Path, detail: str | list[str]) -> NoReturn:
         text = ":\n" + "\n".join(f"  {line}" for line in detail)
     else:
         text = f": {detail}"
-    print(f"Error: invalid config {path}{text}", file=sys.stderr)
-    raise typer.Exit(1)
+    _exit_error(f"Error: invalid config {path}{text}")
 
 
 def _load_config(
@@ -202,22 +221,21 @@ def _load_config(
     """
     path, explicit = _resolve_config_path(config_path)
     if project_dir is not None and not explicit:
-        print(
+        _exit_error(
             "--project-dir requires an explicit config: "
             "pass --config or set $CREWSTER_CONFIG"
         )
-        raise typer.Exit(1)
     if not path.exists():
-        print(f"Config file not found: {path}")
-        raise typer.Exit(1)
+        _exit_error(f"Config file not found: {path}")
     manager = ConfigManager()
     if project_dir is not None:
         # ``is_dir()`` is False for both a missing path and an existing
         # non-directory, so one check rejects both misuses.
         project_dir = _expand_user_path(project_dir, "--project-dir")
         if not project_dir.is_dir():
-            print(f"Project directory not found or not a directory: {project_dir}")
-            raise typer.Exit(1)
+            _exit_error(
+                f"Project directory not found or not a directory: {project_dir}"
+            )
         project_root = project_dir.resolve()
     else:
         project_root = path.resolve().parent
@@ -240,28 +258,30 @@ def _load_config(
     return project_root, hpc_config
 
 
-def _print_run_not_found(id: str, run_manager: RunManager) -> None:
-    """Report a failed run lookup with the directory it searched.
+def _exit_run_not_found(id: str, run_manager: RunManager) -> NoReturn:
+    """Report a failed run lookup, with a hint if no run is recorded, and exit 1.
 
     A miss with no runs recorded at all is compatible with two causes — a
     project-root mismatch (the command was invoked with a different
-    ``--project-dir`` / ``--config`` than at submit time, issue #44's
-    scenario) or simply nothing submitted from this root yet — so the hint
-    states the fact (no runs here) and phrases the remedy conditionally
-    rather than presuming the mismatch. With runs present, the id itself is
-    the likely problem and the hint would only misdirect. Emptiness is
-    judged by ``list_runs`` — the manager's own definition of a recorded
-    run — so stray entries (``.DS_Store``, a metadata-less dir left by an
-    aborted submit) cannot suppress the hint, and the missing-directory
-    case stays handled in one place.
+    ``--project-dir`` / ``--config`` than at submit time, as in
+    https://github.com/ultimatile/crewster/issues/44) or simply nothing
+    submitted from this root yet — so the hint states the fact (no runs
+    here) and phrases the remedy conditionally rather than presuming the
+    mismatch. With runs present, the id itself is the likely problem and the
+    hint would only misdirect. Emptiness is judged by ``list_runs`` — the
+    manager's own definition of a recorded run — so stray entries
+    (``.DS_Store``, a metadata-less dir left by an aborted submit) cannot
+    suppress the hint, and the missing-directory case stays handled in one
+    place.
     """
-    print(f"Run not found: {id}")
+    message = f"Run not found: {id}"
     if not run_manager.list_runs():
-        print(
-            f"(no runs recorded under {run_manager.runs_dir} — if you "
+        message += (
+            f"\n(no runs recorded under {run_manager.runs_dir} — if you "
             "submitted from a different project root, invoke with the same "
             "--project-dir/--config as at submit time)"
         )
+    _exit_error(message)
 
 
 def _get_user_config_path() -> Path:
@@ -371,8 +391,7 @@ def sync(
         hpc_config.cluster.workdir = workdir
 
     if push and pull:
-        print("Error: cannot use --push and --pull together")
-        raise typer.Exit(1)
+        _exit_error("Error: cannot use --push and --pull together")
 
     ssh = SSHManager(host=hpc_config.cluster.host)
     sync_manager = SyncManager(ssh_manager=ssh, config=hpc_config)
@@ -428,15 +447,15 @@ def sync(
 
     failed = [r for r in results if not r.success]
     if failed:
-        for r in failed:
-            if r.returncode == 255:
-                print(
-                    "Error: SSH connection failed. "
-                    "Please check your SSH config and run 'crewster sync' again."
-                )
-            else:
-                print(f"Error: rsync failed with exit code {r.returncode}")
-        raise typer.Exit(1)
+        _exit_error(
+            "\n".join(
+                "Error: SSH connection failed. "
+                "Please check your SSH config and run 'crewster sync' again."
+                if r.returncode == 255
+                else f"Error: rsync failed with exit code {r.returncode}"
+                for r in failed
+            )
+        )
 
     if dry_run:
         print("Dry run completed.")
@@ -449,10 +468,7 @@ def _setup_commands_or_exit(hpc_config: HpcConfig, target: SetupTarget) -> list[
     try:
         return hpc_config.env.get_setup_commands(target)
     except ValueError as e:
-        # Messages can quote setup values, so keep them off stdout, which a
-        # caller may redirect to a file.
-        print(f"Error: invalid [env].setup: {e}", file=sys.stderr)
-        raise typer.Exit(1)
+        _exit_error(f"Error: invalid [env].setup: {e}")
 
 
 @app.command(name="exec")
@@ -474,13 +490,11 @@ def exec_cmd(
         hpc_config.cluster.workdir = workdir
 
     if not cmd and not script:
-        print("Error: provide a command or --script")
-        raise typer.Exit(1)
+        _exit_error("Error: provide a command or --script")
 
     if script:
         if not script.exists():
-            print(f"Script not found: {script}")
-            raise typer.Exit(1)
+            _exit_error(f"Script not found: {script}")
         cmd = script.read_text()
 
     try:
@@ -539,13 +553,11 @@ def submit(
         hpc_config.cluster.workdir = workdir
 
     if not cmd and not script:
-        print("Error: provide a command or --script")
-        raise typer.Exit(1)
+        _exit_error("Error: provide a command or --script")
 
     if script:
         if not script.exists():
-            print(f"Script not found: {script}")
-            raise typer.Exit(1)
+            _exit_error(f"Script not found: {script}")
         cmd = script.read_text()
 
     # The job script renders setup again in JobManager; validating here keeps
@@ -650,8 +662,7 @@ def status(
     project_root, hpc_config = _load_config(config, project_dir)
 
     if not id:
-        print("Please specify a run_id or job_id")
-        raise typer.Exit(1)
+        _exit_error("Please specify a run_id or job_id")
 
     runs_dir = project_root / ".crewster" / "runs"
     run_manager = RunManager(config=hpc_config, runs_dir=runs_dir)
@@ -664,8 +675,7 @@ def status(
         job_id = id
     else:
         if not run.job_id:
-            print(f"Run {run.run_id} has no job ID")
-            raise typer.Exit(1)
+            _exit_error(f"Run {run.run_id} has no job ID")
         job_id = run.job_id
 
     ssh = SSHManager(host=hpc_config.cluster.host)
@@ -695,17 +705,15 @@ def status(
             # --project-dir/--config produces exactly this double miss.
             # Report the metadata miss the way job-output/wait do rather
             # than implying the scheduler knows the job.
-            _print_run_not_found(id, run_manager)
-            raise typer.Exit(1)
+            _exit_run_not_found(id, run_manager)
         if isinstance(e, JobIdRejectedError):
             # Run metadata exists but the scheduler rejects its job id —
             # deterministic, so "not ready yet" would misdirect: the id
             # will never become queryable (stale or corrupt metadata).
-            print(
+            _exit_error(
                 f"Job {job_id}: the scheduler rejected this job id"
                 f" (run {run.run_id} metadata may be stale or corrupt)"
             )
-            raise typer.Exit(1)
         print(f"Job {job_id}: status unavailable yet (scheduler accounting not ready)")
         return
 
@@ -782,12 +790,10 @@ def job_output(
         run = run_manager.find_run_by_job_id(id)
 
     if not run:
-        _print_run_not_found(id, run_manager)
-        raise typer.Exit(1)
+        _exit_run_not_found(id, run_manager)
 
     if not run.job_id:
-        print(f"Run {run.run_id} has no job ID")
-        raise typer.Exit(1)
+        _exit_error(f"Run {run.run_id} has no job ID")
 
     ssh = SSHManager(host=hpc_config.cluster.host)
     job_manager = JobManager(ssh_manager=ssh, config=hpc_config)
@@ -817,12 +823,10 @@ def wait(id: str, config: ConfigOption = None, project_dir: ProjectDirOption = N
         run = run_manager.find_run_by_job_id(id)
 
     if not run:
-        _print_run_not_found(id, run_manager)
-        raise typer.Exit(1)
+        _exit_run_not_found(id, run_manager)
 
     if not run.job_id:
-        print(f"Run {run.run_id} has no job ID")
-        raise typer.Exit(1)
+        _exit_error(f"Run {run.run_id} has no job ID")
 
     ssh = SSHManager(host=hpc_config.cluster.host)
     job_manager = JobManager(ssh_manager=ssh, config=hpc_config)
