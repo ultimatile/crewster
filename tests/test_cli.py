@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import typer
+from cli_assertions import assert_error, assert_no_traceback
 from config_fixtures import CLUSTER_TOML, EXTRA_KEY_MESSAGE
 from rejection_fixtures import (
     PJSTAT_ID_REJECTION_STDERR,
@@ -20,19 +21,6 @@ from crewster import cli  # register commands
 from crewster.config import ClusterConfig, EnvConfig, HpcConfig
 from crewster.job import JobStatus
 from crewster.main import app
-
-
-def _assert_no_traceback(result) -> None:
-    """The command raised nothing other than ``SystemExit`` (no traceback)."""
-    assert result.exception is None or isinstance(result.exception, SystemExit)
-
-
-def _assert_error(result, message: str) -> None:
-    """The command stopped with exit 1 and ``message`` on stderr, not stdout."""
-    assert result.exit_code == 1
-    assert message in result.stderr
-    assert message not in result.stdout
-    _assert_no_traceback(result)
 
 
 def test_help(cli_runner):
@@ -231,14 +219,14 @@ def test_init_xdg_rejects_bad_template(
         user_cfg.write_bytes(body)
     result = cli_runner.invoke(app, ["init"])
     assert result.exit_code == 1
-    assert f"Error: invalid config {user_cfg}:" in result.output
-    assert result.output.count(str(user_cfg)) == 1
+    assert f"Error: invalid config {user_cfg}:" in result.stderr
+    assert result.stderr.count(str(user_cfg)) == 1
     for text in expected:
-        assert text in result.output
+        assert text in result.stderr
     for text in absent:
-        assert text not in result.output
+        assert text not in result.stderr
     assert not (temp_dir / "crewster.toml").exists()
-    _assert_no_traceback(result)
+    assert_no_traceback(result)
 
 
 def _init_from_xdg(cli_runner, temp_dir, monkeypatch, body: str, *args: str) -> str:
@@ -382,14 +370,14 @@ def test_sync_command_exists(cli_runner):
 def test_sync_requires_config(cli_runner, temp_dir, monkeypatch):
     monkeypatch.chdir(temp_dir)
     result = cli_runner.invoke(app, ["sync"])
-    _assert_error(result, "Config file not found: crewster.toml")
+    assert_error(result, "Config file not found: crewster.toml")
 
 
 def test_sync_rejects_push_with_pull(cli_runner, temp_dir, monkeypatch):
     monkeypatch.chdir(temp_dir)
     (temp_dir / "crewster.toml").write_text(CLUSTER_TOML)
     result = cli_runner.invoke(app, ["sync", "--push", "--pull"])
-    _assert_error(result, "Error: cannot use --push and --pull together")
+    assert_error(result, "Error: cannot use --push and --pull together")
 
 
 _SSH_FAILED = (
@@ -502,7 +490,7 @@ def test_requires_cmd_or_script(cli_runner, temp_dir, monkeypatch, command):
     monkeypatch.chdir(temp_dir)
     (temp_dir / "crewster.toml").write_text(CLUSTER_TOML)
     result = cli_runner.invoke(app, [command])
-    _assert_error(result, "Error: provide a command or --script")
+    assert_error(result, "Error: provide a command or --script")
 
 
 @pytest.mark.parametrize("command", ["exec", "submit"])
@@ -510,7 +498,7 @@ def test_script_not_found(cli_runner, temp_dir, monkeypatch, command):
     monkeypatch.chdir(temp_dir)
     (temp_dir / "crewster.toml").write_text(CLUSTER_TOML)
     result = cli_runner.invoke(app, [command, "--script", "nonexistent.sh"])
-    _assert_error(result, "Script not found: nonexistent.sh")
+    assert_error(result, "Script not found: nonexistent.sh")
 
 
 def test_exec_skips_job_scoped_setup(cli_runner, temp_dir, monkeypatch):
@@ -568,9 +556,9 @@ def test_invalid_setup_fails_before_ssh_or_run_creation(
     assert result.exit_code == 1
     assert (
         "Error: invalid [env].setup: Setup item #1: 'on' must be one of"
-        in result.output
+        in result.stderr
     )
-    _assert_no_traceback(result)
+    assert_no_traceback(result)
     assert not (temp_dir / ".crewster").exists()
 
 
@@ -601,7 +589,7 @@ def _config_load_failure(
 ) -> str:
     """Run ``argv`` against a crewster.toml holding ``body`` (a directory for
     ``None``), check that config loading reports it as an error with exit 1
-    and no traceback, and return the output."""
+    and no traceback, and return its stderr."""
     monkeypatch.chdir(temp_dir)
     config_path = temp_dir / "crewster.toml"
     if body is None:
@@ -612,9 +600,9 @@ def _config_load_failure(
         config_path.write_text(body)
     result = cli_runner.invoke(app, argv)
     assert result.exit_code == 1
-    assert "Error: invalid config" in result.output
-    _assert_no_traceback(result)
-    return result.output
+    assert "Error: invalid config" in result.stderr
+    assert_no_traceback(result)
+    return result.stderr
 
 
 @pytest.mark.parametrize("argv", [["exec", "hostname"], ["status", "123"]])
@@ -686,7 +674,7 @@ def test_render_time_setup_error_does_not_block_commands_that_skip_setup(
     (temp_dir / "crewster.toml").write_text(_INVALID_SETUP_TOML)
     result = cli_runner.invoke(app, ["list"])
     assert result.exit_code == 0, result.output
-    _assert_no_traceback(result)
+    assert_no_traceback(result)
 
 
 def test_status_command_exists(cli_runner):
@@ -815,7 +803,7 @@ def test_status_unknown_id_with_no_scheduler_data_reports_run_not_found(
         )
         result = cli_runner.invoke(app, ["status", "nonexistent"])
 
-    _assert_error(result, "Run not found: nonexistent")
+    assert_error(result, "Run not found: nonexistent")
     # With no runs recorded, the project-root hint fires.
     assert "no runs recorded" in result.stderr
     assert "status unavailable yet" not in result.stdout
@@ -839,7 +827,7 @@ def test_status_unknown_id_with_existing_runs_omits_root_hint(
         )
         result = cli_runner.invoke(app, ["status", "unknown-id"])
 
-    _assert_error(result, "Run not found: unknown-id")
+    assert_error(result, "Run not found: unknown-id")
     assert "no runs recorded" not in result.stderr
 
 
@@ -873,7 +861,7 @@ def test_status_scheduler_rejected_id_reports_run_not_found(
     with patch("crewster.ssh.SSHManager.run_command", reject):
         result = cli_runner.invoke(app, ["status", "r1"])
 
-    _assert_error(result, "Run not found: r1")
+    assert_error(result, "Run not found: r1")
     assert "no runs recorded" in result.stderr
     # The rejection is classified at its first observation; a second SSH
     # round-trip would both waste time and risk a transport flake turning
@@ -897,7 +885,7 @@ def test_status_known_run_with_rejected_job_id_reports_rejection(
     with patch("crewster.ssh.SSHManager.run_command", reject):
         result = cli_runner.invoke(app, ["status", "r1"])
 
-    _assert_error(result, "rejected this job id")
+    assert_error(result, "rejected this job id")
     assert "status unavailable yet" not in result.stdout
 
 
@@ -1398,7 +1386,7 @@ def test_project_dir_invalid_path_errors(
             str(make_bad_path(temp_dir)),
         ],
     )
-    _assert_error(result, "Project directory not found or not a directory")
+    assert_error(result, "Project directory not found or not a directory")
     # Validation must fire before any remote command is attempted.
     assert call_args == []
 
@@ -1413,7 +1401,7 @@ def test_project_dir_requires_explicit_config(cli_runner, temp_dir, monkeypatch)
     result, call_args = _sync_rsync_args(
         cli_runner, ["sync", "--project-dir", str(project)]
     )
-    _assert_error(result, "--project-dir requires an explicit config")
+    assert_error(result, "--project-dir requires an explicit config")
     # The guard must reject before any remote command is attempted.
     assert call_args == []
 
@@ -1461,7 +1449,7 @@ def test_project_dir_unknown_user_tilde_errors(cli_runner, temp_dir, monkeypatch
             "~no_such_user_crewster_test/proj",
         ],
     )
-    _assert_error(result, "Cannot expand user in --project-dir")
+    assert_error(result, "Cannot expand user in --project-dir")
     # Validation must fire before any remote command is attempted.
     assert call_args == []
 
@@ -1555,7 +1543,7 @@ def test_job_output_follow_in_help(cli_runner):
 
 
 def _setup_run_meta(temp_dir, run_id="r1", job_id: str | None = "12345678"):
-    """Write crewster.toml + a fake run meta so job-output can resolve the run.
+    """Write crewster.toml + a fake run meta so a command can look up the run.
 
     ``job_id=None`` leaves the job ID out of the meta."""
     (temp_dir / "crewster.toml").write_text(
@@ -1575,7 +1563,7 @@ def test_run_without_job_id_errors(cli_runner, temp_dir, monkeypatch, command):
     monkeypatch.chdir(temp_dir)
     _setup_run_meta(temp_dir, job_id=None)
     result = cli_runner.invoke(app, [command, "r1"])
-    _assert_error(result, "Run r1 has no job ID")
+    assert_error(result, "Run r1 has no job ID")
 
 
 def test_job_output_follow_passes_error_flag(cli_runner, temp_dir, monkeypatch):
@@ -1637,7 +1625,7 @@ def test_unknown_id_does_not_create_runs_dir(
 
     result = cli_runner.invoke(app, [command, "nonexistent"])
 
-    _assert_error(result, "Run not found: nonexistent")
+    assert_error(result, "Run not found: nonexistent")
     # With no runs recorded, the project-root hint fires.
     assert "no runs recorded" in result.stderr
     assert not (temp_dir / ".crewster").exists()
@@ -1658,7 +1646,7 @@ def test_wait_unknown_id_with_stray_entries_still_hints(
 
     result = cli_runner.invoke(app, ["wait", "nonexistent"])
 
-    _assert_error(result, "Run not found: nonexistent")
+    assert_error(result, "Run not found: nonexistent")
     assert "no runs recorded" in result.stderr
 
 
@@ -1672,7 +1660,7 @@ def test_wait_unknown_id_with_existing_runs_omits_root_hint(
 
     result = cli_runner.invoke(app, ["wait", "unknown-id"])
 
-    _assert_error(result, "Run not found: unknown-id")
+    assert_error(result, "Run not found: unknown-id")
     assert "no runs recorded" not in result.stderr
 
 

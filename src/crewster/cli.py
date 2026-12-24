@@ -85,15 +85,17 @@ def _exit_error(message: str) -> NoReturn:
     captures stdout gets only the command's output. The final job state that
     ``wait`` and ``submit --wait`` print is output, not an error, even when
     they exit 1 because the job did not complete.
+
+    A failed stdout flush does not suppress ``message``. Its ``OSError`` then
+    propagates, and Typer exits 1 if it is a broken pipe.
     """
     # Stdout is block-buffered when redirected and stderr is not, so without
     # the flush ``> log 2>&1`` records the error above the progress lines
-    # printed before it. The flush fails when the reader of a pipe is gone;
-    # the error is printed even then.
+    # printed before it.
     try:
         print(end="", flush=True)
     finally:
-        print(message, file=sys.stderr)
+        typer.echo(message, err=True)
     raise typer.Exit(1)
 
 
@@ -257,19 +259,20 @@ def _load_config(
 
 
 def _exit_run_not_found(id: str, run_manager: RunManager) -> NoReturn:
-    """Report a failed run lookup with the directory it searched, and exit 1.
+    """Report a failed run lookup, with a hint if no run is recorded, and exit 1.
 
     A miss with no runs recorded at all is compatible with two causes — a
     project-root mismatch (the command was invoked with a different
-    ``--project-dir`` / ``--config`` than at submit time, issue #44's
-    scenario) or simply nothing submitted from this root yet — so the hint
-    states the fact (no runs here) and phrases the remedy conditionally
-    rather than presuming the mismatch. With runs present, the id itself is
-    the likely problem and the hint would only misdirect. Emptiness is
-    judged by ``list_runs`` — the manager's own definition of a recorded
-    run — so stray entries (``.DS_Store``, a metadata-less dir left by an
-    aborted submit) cannot suppress the hint, and the missing-directory
-    case stays handled in one place.
+    ``--project-dir`` / ``--config`` than at submit time, as in
+    https://github.com/ultimatile/crewster/issues/44) or simply nothing
+    submitted from this root yet — so the hint states the fact (no runs
+    here) and phrases the remedy conditionally rather than presuming the
+    mismatch. With runs present, the id itself is the likely problem and the
+    hint would only misdirect. Emptiness is judged by ``list_runs`` — the
+    manager's own definition of a recorded run — so stray entries
+    (``.DS_Store``, a metadata-less dir left by an aborted submit) cannot
+    suppress the hint, and the missing-directory case stays handled in one
+    place.
     """
     message = f"Run not found: {id}"
     if not run_manager.list_runs():

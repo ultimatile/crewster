@@ -1,5 +1,6 @@
 """Pytest configuration and fixtures for crewster tests"""
 
+import inspect
 import shutil
 import tempfile
 from pathlib import Path
@@ -10,7 +11,11 @@ from typer.testing import CliRunner
 
 @pytest.fixture
 def cli_runner():
-    """Typer CLI runner for testing commands"""
+    """Typer CLI runner that captures stdout and stderr separately"""
+    # Click before 8.2, which the oldest supported Typer uses, mixes stderr
+    # into stdout by default. Later releases have no such parameter.
+    if "mix_stderr" in inspect.signature(CliRunner).parameters:
+        return CliRunner(mix_stderr=False)
     return CliRunner()
 
 
