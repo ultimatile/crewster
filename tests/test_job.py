@@ -1048,9 +1048,9 @@ class TestJobScriptDirectory:
         sample_config: HpcConfig,
         tmp_path: Path,
     ) -> Callable[[], subprocess.CompletedProcess[str]]:
-        """Run the script that one submission path renders for a job in
-        ``tmp_path / "job"``. Setup and the command each create a file by
-        relative path, and the command exits 7."""
+        """Return a function that runs the script one submission path renders
+        for a job in ``tmp_path / "job"``. In that script, setup and the command
+        each create a file by relative path, and the command exits 7."""
         cmd = "touch cmd.txt; exit 7"
         sample_config.env = EnvConfig(setup=[{"touch": ["setup.txt"]}])
         manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
