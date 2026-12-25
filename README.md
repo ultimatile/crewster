@@ -191,7 +191,7 @@ myproject/
 ```
 
 ```bash
-# Sync the entire project (same result from any subdirectory)
+# Sync the project (same result from any subdirectory)
 crewster sync
 
 # Submit from a subdirectory — job runs in the matching remote path
