@@ -196,11 +196,11 @@ crewster sync
 
 # Submit from a subdirectory — job runs in the matching remote path
 cd runs/setup-a
-crewster submit "python src/main.py"
+crewster submit "python ../../src/main.py"
 # → job cd's to /remote/myproject/runs/setup-a
 
 cd ../setup-b
-crewster submit "python src/main.py"
+crewster submit "python ../../src/main.py"
 # → job cd's to /remote/myproject/runs/setup-b
 ```
 
