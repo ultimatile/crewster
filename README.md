@@ -208,7 +208,7 @@ Key points:
 
 - **sync** is always project-wide. It copies your local project structure to the remote, except for what `[sync]` excludes.
 - **submit** uses your CWD to determine the job's working directory on the remote.
-- That directory must exist on the remote when the job starts. Otherwise the job fails without running your command. Run `crewster sync` before you submit, and create any directory that `[sync]` excludes yourself.
+- That directory must exist on the remote when the job starts. Otherwise the job fails without running your command. Run `crewster sync` before you submit. If `[sync]` excludes that directory, create it on the remote yourself.
 - **`--workdir`** overrides `cluster.workdir` for one-off use without editing `crewster.toml`.
 - Large artifacts that shouldn't be synced are managed via `[sync] ignore`.
 
