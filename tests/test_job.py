@@ -12,6 +12,7 @@ from rejection_fixtures import (
 
 from crewster.config import ClusterConfig, EnvConfig, HpcConfig, PjmConfig, SlurmConfig
 from crewster.job import JobManager, JobStatus, _extract_prologue_directives
+from crewster.run import RunConfig
 from crewster.scheduler import JobDetail, JobIdRejectedError, SchedulerError
 from crewster.ssh import SSHError, SSHManager
 
@@ -41,6 +42,25 @@ def pjm_config():
         env=EnvConfig(),
         pjm=PjmConfig(options=[["-L", "node=1"]]),
     )
+
+
+def _make_run(cmd: str = "echo hi") -> RunConfig:
+    return RunConfig(run_id="test_run", cmd=cmd, status="pending")
+
+
+def _render_script(manager: JobManager, cmd: str = "echo hi", **kwargs: Path) -> str:
+    """Render the job script for ``cmd``. ``kwargs`` can hold ``cwd_relative``;
+    without it, the default of ``_render_job_script`` applies."""
+    return manager._render_job_script(_make_run(cmd), **kwargs)
+
+
+def _submit_job_script(manager: JobManager, cmd: str = "echo hi") -> str:
+    """Submit ``cmd`` through the legacy ``submit_job`` and return the job script
+    it sent. ``manager`` needs a mocked ``ssh_manager``."""
+    run_command = manager.ssh_manager.run_command
+    run_command.return_value = MagicMock(stdout="12345678\n")
+    manager.submit_job(cmd)
+    return run_command.call_args.kwargs["input_text"]
 
 
 class TestJobStatus:
@@ -188,10 +208,7 @@ class TestJobManagerSubmit:
         mock_ssh_manager.run_command.return_value = MagicMock(
             stdout="[INFO] PJM 0000 pjsub Job 12345678 submitted.\n"
         )
-        from crewster.run import RunConfig
-
-        run = RunConfig(run_id="test_run", cmd="python train.py", status="pending")
-        manager.submit_run(run)
+        manager.submit_run(_make_run("python train.py"))
 
         # Last run_command call is the submit
         call_args = mock_ssh_manager.run_command.call_args
@@ -215,10 +232,7 @@ class TestJobManagerSubmit:
         mock_ssh_manager.run_command.return_value = MagicMock(
             stdout="[INFO] PJM 0000 pjsub Job 12345678 submitted.\n"
         )
-        from crewster.run import RunConfig
-
-        run = RunConfig(run_id="test_run", cmd="echo hi", status="pending")
-        manager.submit_run(run)
+        manager.submit_run(_make_run())
 
         calls = mock_ssh_manager.run_command.call_args_list
         mkdir_idx = next((i for i, c in enumerate(calls) if c.args[0] == "mkdir"), None)
@@ -242,10 +256,7 @@ class TestJobManagerSubmit:
         )
         manager = JobManager(ssh_manager=mock_ssh_manager, config=config)
         mock_ssh_manager.run_command.return_value = MagicMock(stdout="12345678\n")
-        from crewster.run import RunConfig
-
-        run = RunConfig(run_id="test_run", cmd="echo hi", status="pending")
-        manager.submit_run(run)
+        manager.submit_run(_make_run())
 
         calls = mock_ssh_manager.run_command.call_args_list
         mkdir_idx = next((i for i, c in enumerate(calls) if c.args[0] == "mkdir"), None)
@@ -270,10 +281,7 @@ class TestJobManagerSubmit:
         )
         manager = JobManager(ssh_manager=mock_ssh_manager, config=config)
         mock_ssh_manager.run_command.return_value = MagicMock(stdout="12345678\n")
-        from crewster.run import RunConfig
-
-        run = RunConfig(run_id="test_run", cmd="python train.py", status="pending")
-        manager.submit_run(run)
+        manager.submit_run(_make_run("python train.py"))
 
         call_args = mock_ssh_manager.run_command.call_args
         assert call_args.args[0] == "sbatch"
@@ -535,10 +543,7 @@ class TestJobManagerDetail:
 class TestJobManagerTemplate:
     def test_render_job_script(self, mock_ssh_manager, sample_config):
         manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
-        from crewster.run import RunConfig
-
-        run = RunConfig(run_id="test_run", cmd="python train.py", status="pending")
-        script = manager._render_job_script(run)
+        script = _render_script(manager, "python train.py")
 
         assert "#!/bin/bash" in script
         assert "#SBATCH --partition=gpu" in script
@@ -562,10 +567,7 @@ class TestJobManagerTemplate:
 
     def test_render_job_script_skips_exec_scoped_setup(self, mock_ssh_manager):
         manager = JobManager(ssh_manager=mock_ssh_manager, config=self._scoped_config())
-        from crewster.run import RunConfig
-
-        run = RunConfig(run_id="test_run", cmd="echo hi", status="pending")
-        script = manager._render_job_script(run)
+        script = _render_script(manager)
         assert "module load jobonly" in script
         assert "module load shared" in script
         assert "execonly" not in script
@@ -573,11 +575,7 @@ class TestJobManagerTemplate:
 
     def test_legacy_submit_job_skips_exec_scoped_setup(self, mock_ssh_manager):
         manager = JobManager(ssh_manager=mock_ssh_manager, config=self._scoped_config())
-        mock_ssh_manager.run_command.return_value = MagicMock(stdout="12345678\n")
-
-        manager.submit_job("echo hi")
-
-        script = mock_ssh_manager.run_command.call_args.kwargs["input_text"]
+        script = _submit_job_script(manager)
         assert "module load jobonly" in script
         assert "module load shared" in script
         assert "execonly" not in script
@@ -586,19 +584,13 @@ class TestJobManagerTemplate:
     def test_render_job_script_default_cwd(self, mock_ssh_manager, sample_config):
         """Default cwd_relative=Path('.') uses workdir as job working directory"""
         manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
-        from crewster.run import RunConfig
-
-        run = RunConfig(run_id="test_run", cmd="echo hi", status="pending")
-        script = manager._render_job_script(run)
+        script = _render_script(manager)
         assert 'cd "/scratch/user/proj"' in script
 
     def test_render_job_script_with_subdirectory(self, mock_ssh_manager, sample_config):
         """cwd_relative appends subdirectory to workdir for job cd"""
         manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
-        from crewster.run import RunConfig
-
-        run = RunConfig(run_id="test_run", cmd="echo hi", status="pending")
-        script = manager._render_job_script(run, cwd_relative=Path("runs/bench1"))
+        script = _render_script(manager, cwd_relative=Path("runs/bench1"))
         assert 'cd "/scratch/user/proj/runs/bench1"' in script
         # Output paths still use base workdir
         assert "--output=/scratch/user/proj/.crewster/runs/test_run" in script
@@ -607,10 +599,7 @@ class TestJobManagerTemplate:
         """The `cd` line is double-quoted so `;` / whitespace in a workdir stay
         inert while `${USER}`-style expansion is preserved."""
         manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
-        from crewster.run import RunConfig
-
-        run = RunConfig(run_id="test_run", cmd="echo hi", status="pending")
-        script = manager._render_job_script(run)
+        script = _render_script(manager)
         assert 'cd "' in script
         assert "cd /scratch" not in script  # never the bare, unquoted form
 
@@ -621,13 +610,8 @@ class TestJobManagerTemplate:
         the render choke point validates the combined job_workdir, and its
         error shows that path."""
         manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
-        from crewster.run import RunConfig
-
-        run = RunConfig(run_id="test_run", cmd="echo hi", status="pending")
         with pytest.raises(ValueError, match="Unsafe characters") as excinfo:
-            manager._render_job_script(
-                run, cwd_relative=Path('a"; touch /tmp/pwned; echo "b')
-            )
+            _render_script(manager, cwd_relative=Path('a"; touch /tmp/pwned; echo "b'))
         assert "job workdir '/scratch/user/proj/a\"; touch" in str(excinfo.value)
 
     def test_submit_job_unsafe_workdir_error_shows_path(
@@ -651,10 +635,7 @@ class TestJobManagerTemplate:
             pjm=PjmConfig(options=[["-L", "node=12"]]),
         )
         manager = JobManager(ssh_manager=mock_ssh_manager, config=config)
-        from crewster.run import RunConfig
-
-        run = RunConfig(run_id="test_run", cmd="echo hi", status="pending")
-        script = manager._render_job_script(run)
+        script = _render_script(manager)
 
         assert "#PJM -o /scratch/user/proj/.crewster/runs/test_run/job.out" in script
         assert "#PJM -e /scratch/user/proj/.crewster/runs/test_run/job.err" in script
@@ -963,11 +944,8 @@ class TestJobManagerHoistsUserDirectives:
         self, mock_ssh_manager, sample_config
     ):
         manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
-        from crewster.run import RunConfig
-
         cmd = "#!/bin/bash\n#SBATCH --array=1-10%5\necho hi\n"
-        run = RunConfig(run_id="test_run", cmd=cmd, status="pending")
-        script = manager._render_job_script(run)
+        script = _render_script(manager, cmd)
 
         # User directive lands in the prologue, before `cd`.
         array_idx = script.index("#SBATCH --array=1-10%5")
@@ -991,11 +969,8 @@ class TestJobManagerHoistsUserDirectives:
             pjm=PjmConfig(options=[["-L", "node=12"]]),
         )
         manager = JobManager(ssh_manager=mock_ssh_manager, config=config)
-        from crewster.run import RunConfig
-
         cmd = '#!/bin/bash\n#PJM -L "rscgrp=small"\n#PJM -j\n#PJM -N myjob\necho pjm\n'
-        run = RunConfig(run_id="test_run", cmd=cmd, status="pending")
-        script = manager._render_job_script(run)
+        script = _render_script(manager, cmd)
 
         cd_idx = script.index('cd "/scratch/user/proj"')
         for directive in ('#PJM -L "rscgrp=small"', "#PJM -j", "#PJM -N myjob"):
@@ -1013,11 +988,8 @@ class TestJobManagerHoistsUserDirectives:
     ):
         """User directive wins on conflict via scheduler last-occurrence-wins."""
         manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
-        from crewster.run import RunConfig
-
         cmd = "#!/bin/bash\n#SBATCH --partition=cpu\necho hi\n"
-        run = RunConfig(run_id="test_run", cmd=cmd, status="pending")
-        script = manager._render_job_script(run)
+        script = _render_script(manager, cmd)
 
         config_partition = script.index("#SBATCH --partition=gpu")
         user_partition = script.index("#SBATCH --partition=cpu")
@@ -1032,11 +1004,8 @@ class TestJobManagerHoistsUserDirectives:
             pjm=PjmConfig(options=[["-L", "node=12"]]),
         )
         manager = JobManager(ssh_manager=mock_ssh_manager, config=config)
-        from crewster.run import RunConfig
-
         cmd = '#!/bin/bash\n#PJM -L "node=4"\necho pjm\n'
-        run = RunConfig(run_id="test_run", cmd=cmd, status="pending")
-        script = manager._render_job_script(run)
+        script = _render_script(manager, cmd)
 
         config_node = script.index("#PJM -L node=12")
         user_node = script.index('#PJM -L "node=4"')
@@ -1046,10 +1015,7 @@ class TestJobManagerHoistsUserDirectives:
         """Plain command without directives: rendered output matches the
         pre-hoist behavior — user_directives block emits nothing extra."""
         manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
-        from crewster.run import RunConfig
-
-        run = RunConfig(run_id="test_run", cmd="python train.py", status="pending")
-        script = manager._render_job_script(run)
+        script = _render_script(manager, "python train.py")
         # Sanity: the command body is at the bottom, config directives at top.
         assert "python train.py" in script
         assert script.index("#SBATCH --partition=gpu") < script.index("python train.py")
@@ -1060,14 +1026,10 @@ class TestJobManagerHoistsUserDirectives:
         """Legacy `submit_job(cmd)` path also hoists user directives so the
         two submission paths render consistent prologues."""
         manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
-        mock_ssh_manager.run_command.return_value = MagicMock(stdout="12345678\n")
 
         cmd = "#!/bin/bash\n#SBATCH --array=1-5\necho hi\n"
-        manager.submit_job(cmd)
+        script = _submit_job_script(manager, cmd)
 
-        # The rendered script is piped to sbatch via input_text.
-        call_args = mock_ssh_manager.run_command.call_args
-        script = call_args.kwargs["input_text"]
         cd_idx = script.index('cd "/scratch/user/proj"')
         assert script.index("#SBATCH --array=1-5") < cd_idx
         assert script.count("#!/bin/bash") == 1
