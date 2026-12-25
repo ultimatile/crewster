@@ -40,7 +40,7 @@ JOB_TEMPLATE = """#!/bin/bash
 {{ directive }}
 {% endfor %}
 
-cd "{{ job_workdir }}"
+cd "{{ job_workdir }}" || exit 1
 
 {% for cmd in setup_commands %}
 {{ cmd }}
