@@ -70,7 +70,7 @@ When `$XDG_CONFIG_HOME/crewster/config.toml` exists, it is used as the source in
 ### `crewster sync`
 
 Syncs local files to the remote HPC cluster using rsync.
-Always syncs the entire project root (where `crewster.toml` is located, or the `--project-dir` override), regardless of which subdirectory you run from.
+Always syncs the entire project root (where `crewster.toml` is located, or the `--project-dir` override), except for what `[sync]` excludes, regardless of which subdirectory you run from.
 
 ```bash
 crewster sync                # sync files
@@ -159,7 +159,7 @@ For backward compatibility, the legacy `$HPC_CONFIG` environment variable and a 
 
 The directory containing `crewster.toml` is the **project root**. This affects:
 
-- **`crewster sync`**: always syncs the entire project root to `workdir`, regardless of CWD
+- **`crewster sync`**: always syncs the entire project root to `workdir`, except for what `[sync]` excludes, regardless of CWD
 - **`crewster exec` / `crewster submit`**: set the command's / job's `cd` to `workdir` + (CWD relative to project root)
 - **`.crewster/runs/`**: run metadata is always stored at the project root
 
@@ -219,7 +219,7 @@ Edit `crewster.toml`:
 ```toml
 [cluster]
 host = "myhpc"                    # SSH host (from ~/.ssh/config)
-workdir = "/scratch/user/proj"    # Remote working directory; all codes and data will be synced here
+workdir = "/scratch/user/proj"    # Remote working directory; the project is synced here
 scheduler = "slurm"                # "slurm" (default) or "pjm"
 
 [env]
