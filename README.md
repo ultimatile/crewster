@@ -70,7 +70,7 @@ When `$XDG_CONFIG_HOME/crewster/config.toml` exists, it is used as the source in
 ### `crewster sync`
 
 Syncs local files to the remote HPC cluster using rsync.
-Always syncs the entire project root (where `crewster.toml` is located, or the `--project-dir` override), regardless of which subdirectory you run from.
+Always syncs the entire project root (where `crewster.toml` is located, or the `--project-dir` override), except for what `[sync]` excludes, regardless of which subdirectory you run from.
 
 ```bash
 crewster sync                # sync files
@@ -159,7 +159,7 @@ For backward compatibility, the legacy `$HPC_CONFIG` environment variable and a 
 
 The directory containing `crewster.toml` is the **project root**. This affects:
 
-- **`crewster sync`**: always syncs the entire project root to `workdir`, regardless of CWD
+- **`crewster sync`**: always syncs the entire project root to `workdir`, except for what `[sync]` excludes, regardless of CWD
 - **`crewster exec` / `crewster submit`**: set the command's / job's `cd` to `workdir` + (CWD relative to project root)
 - **`.crewster/runs/`**: run metadata is always stored at the project root
 
@@ -191,23 +191,24 @@ myproject/
 ```
 
 ```bash
-# Sync the entire project (same result from any subdirectory)
+# Sync the project (same result from any subdirectory)
 crewster sync
 
 # Submit from a subdirectory — job runs in the matching remote path
 cd runs/setup-a
-crewster submit "python src/main.py"
+crewster submit "python ../../src/main.py"
 # → job cd's to /remote/myproject/runs/setup-a
 
 cd ../setup-b
-crewster submit "python src/main.py"
+crewster submit "python ../../src/main.py"
 # → job cd's to /remote/myproject/runs/setup-b
 ```
 
 Key points:
 
-- **sync** is always project-wide. The remote mirrors your local project structure exactly.
+- **sync** is always project-wide. It copies your local project structure to the remote, except for what `[sync]` excludes.
 - **submit** uses your CWD to determine the job's working directory on the remote.
+- That directory must exist on the remote when the job starts. Otherwise the job fails without running your command. Run `crewster sync` before you submit. If `[sync]` excludes that directory, create it on the remote yourself.
 - **`--workdir`** overrides `cluster.workdir` for one-off use without editing `crewster.toml`.
 - Large artifacts that shouldn't be synced are managed via `[sync] ignore`.
 
@@ -218,7 +219,7 @@ Edit `crewster.toml`:
 ```toml
 [cluster]
 host = "myhpc"                    # SSH host (from ~/.ssh/config)
-workdir = "/scratch/user/proj"    # Remote working directory; all codes and data will be synced here
+workdir = "/scratch/user/proj"    # Remote working directory; the project is synced here
 scheduler = "slurm"                # "slurm" (default) or "pjm"
 
 [env]

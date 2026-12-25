@@ -1,5 +1,7 @@
 """Job manager tests"""
 
+import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -1033,3 +1035,68 @@ class TestJobManagerHoistsUserDirectives:
         cd_idx = script.index('cd "/scratch/user/proj"')
         assert script.index("#SBATCH --array=1-5") < cd_idx
         assert script.count("#!/bin/bash") == 1
+
+
+class TestJobScriptDirectory:
+    """The rendered job script, run by bash from a directory other than the job's."""
+
+    @pytest.fixture(params=["submit_run", "submit_job"])
+    def run_job_script(
+        self,
+        request: pytest.FixtureRequest,
+        mock_ssh_manager: MagicMock,
+        sample_config: HpcConfig,
+        tmp_path: Path,
+    ) -> Callable[[], subprocess.CompletedProcess[str]]:
+        """Return a function that runs the script one submission path renders
+        for a job in ``tmp_path / "job"``. In that script, setup and the command
+        each create a file by relative path, and the command exits 7."""
+        cmd = "touch cmd.txt; exit 7"
+        sample_config.env = EnvConfig(setup=[{"touch": ["setup.txt"]}])
+        manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
+        if request.param == "submit_run":
+            sample_config.cluster.workdir = str(tmp_path)
+            script = _render_script(manager, cmd, cwd_relative=Path("job"))
+        else:
+            # submit_job has no cwd_relative, so the workdir is the job's directory.
+            sample_config.cluster.workdir = str(tmp_path / "job")
+            script = _submit_job_script(manager, cmd)
+
+        script_path = tmp_path / "job.sh"
+        script_path.write_text(script)
+        start = tmp_path / "start"
+        start.mkdir()
+        return lambda: subprocess.run(
+            ["bash", str(script_path)],
+            cwd=start,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_missing_directory_stops_the_job(
+        self,
+        run_job_script: Callable[[], subprocess.CompletedProcess[str]],
+        tmp_path: Path,
+    ) -> None:
+        result = run_job_script()
+
+        assert result.returncode == 1
+        assert str(tmp_path / "job") in result.stderr
+        # Neither setup nor the command ran, in the start directory or elsewhere.
+        assert list(tmp_path.rglob("*.txt")) == []
+
+    def test_existing_directory_runs_setup_and_command(
+        self,
+        run_job_script: Callable[[], subprocess.CompletedProcess[str]],
+        tmp_path: Path,
+    ) -> None:
+        (tmp_path / "job").mkdir()
+
+        result = run_job_script()
+
+        assert result.returncode == 7
+        assert set(tmp_path.rglob("*.txt")) == {
+            tmp_path / "job" / "setup.txt",
+            tmp_path / "job" / "cmd.txt",
+        }
