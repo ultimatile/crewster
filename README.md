@@ -270,10 +270,11 @@ These are errors, and the command stops before it changes anything:
   backtick, `"`, backslash or newline
 - a path that still starts with `~` after that, such as `~user/proj`
 
-With macOS's built-in openrsync (see [rsync Note](#rsync-note)), also avoid
-spaces and shell special characters such as `;` anywhere in `workdir`. It passes
-the path to the remote shell unquoted, so `crewster sync` would copy to another
-directory or run part of the path as a command.
+With rsync before 3.2.4 or macOS's built-in openrsync (see
+[rsync Note](#rsync-note)), also avoid spaces and shell special characters such
+as `;` anywhere in `workdir`. They pass the path to the remote shell unquoted, so
+`crewster sync` would copy to another directory or run part of the path as a
+command.
 
 ### Environment Setup
 

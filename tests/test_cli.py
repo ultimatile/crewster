@@ -1887,6 +1887,26 @@ def test_unresolvable_workdir_stops_the_command(
     assert sorted(temp_dir.rglob("*")) == before
 
 
+@pytest.mark.parametrize(
+    "argv", [["sync"], ["exec", "hostname"], ["submit", "hostname"]], ids=" ".join
+)
+def test_workdir_option_is_resolved_like_the_config_value(
+    cli_runner: CliRunner,
+    temp_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    argv: list[str],
+) -> None:
+    monkeypatch.chdir(temp_dir)
+    _write_config(temp_dir)
+    with patch(
+        "crewster.ssh.SSHManager.run_command",
+        side_effect=make_ssh_failure("", cmd="printenv WORK"),
+    ) as run:
+        result = cli_runner.invoke(app, [*argv, "--workdir", "${WORK}/proj"])
+    assert_error(result, "Error: cannot resolve workdir '${WORK}/proj': WORK is not")
+    run.assert_called_once_with("printenv", ["WORK"])
+
+
 def test_variable_in_workdir_names_one_directory(temp_dir: Path) -> None:
     """``sync``, ``exec``, ``submit`` and ``job-output`` agree on the directory
     that a ``workdir`` with a variable names
