@@ -1,13 +1,14 @@
 """Resolution of the remote working directory"""
 
 import re
+import shlex
 from functools import cache, partial
 
 from .config import _SAFE_VAR_REF, _dq_forbidden_chars
 from .ssh import SSHError, SSHManager
 
 # The characters that a variable's value can hold. Nothing that receives the path
-# interprets them, except a - or : that starts the whole path. Besides what a shell
+# interprets them, except at its start, such as a - or :. Besides what a shell
 # interprets, they leave out wildcards and ~, which rsync leaves for the remote
 # shell to expand, and %, which Slurm expands in output paths.
 _LITERAL_CHARS = re.compile(r"[\w@+=:,./-]", re.ASCII)
@@ -64,3 +65,13 @@ def resolve_workdir(ssh_manager: SSHManager, workdir: str) -> str:
     lookup = cache(partial(_remote_variable, ssh_manager))
     prefix, rest = (lookup("HOME"), workdir[1:]) if in_home else ("", workdir)
     return prefix + _SAFE_VAR_REF.sub(lambda m: lookup(m["braced"] or m["bare"]), rest)
+
+
+def cd_command(directory: str) -> str:
+    """Return the shell command that enters ``directory``, taken literally.
+
+    A relative path gets a leading ``./``. Without it, ``cd`` searches CDPATH and
+    reads ``-`` or a name such as ``-P`` as something other than a directory.
+    """
+    path = directory if directory.startswith("/") else f"./{directory}"
+    return f"cd {shlex.quote(path)}"

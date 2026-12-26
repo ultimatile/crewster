@@ -588,7 +588,7 @@ def test_exec_skips_job_scoped_setup(cli_runner, temp_dir, monkeypatch):
 
     assert result.exit_code == 0, result.output
     assert scripts == [
-        "set -e\nCDPATH= cd /remote/proj\nmodule load execonly\nmodule load shared\nhostname"
+        "set -e\ncd /remote/proj\nmodule load execonly\nmodule load shared\nhostname"
     ]
 
 

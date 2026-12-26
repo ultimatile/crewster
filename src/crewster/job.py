@@ -1,7 +1,6 @@
 """Job management for HPC schedulers"""
 
 import re
-import shlex
 from functools import cached_property
 from pathlib import Path
 
@@ -17,10 +16,8 @@ from .scheduler import (
     get_scheduler,
 )
 from .ssh import CommandResult, SSHError, SSHManager
-from .workdir import resolve_workdir
+from .workdir import cd_command, resolve_workdir
 
-# ``job_workdir`` is rendered already shell-quoted. With CDPATH set, ``cd`` could
-# enter another directory when the path is relative.
 JOB_TEMPLATE = """#!/bin/bash
 {% for directive in directives %}
 {{ directive }}
@@ -32,7 +29,7 @@ JOB_TEMPLATE = """#!/bin/bash
 {{ directive }}
 {% endfor %}
 
-CDPATH= cd {{ job_workdir }} || exit 1
+{{ cd_job_workdir }} || exit 1
 
 {% for cmd in setup_commands %}
 {{ cmd }}
@@ -158,7 +155,7 @@ class JobManager:
         workdir = self.workdir
         # cwd_relative is a local directory name and can hold any character; sync
         # copies it literally, so the job's `cd` must take it literally too.
-        job_workdir = shlex.quote(str(Path(workdir) / cwd_relative))
+        job_workdir = str(Path(workdir) / cwd_relative)
         run_dir = f"{workdir}/.crewster/runs/{run.run_id}"
         options = (
             self.config.pjm.options
@@ -176,7 +173,7 @@ class JobManager:
             output_directives=self.scheduler.output_directives(run_dir),
             scheduler=self.scheduler,
             workdir=workdir,
-            job_workdir=job_workdir,
+            cd_job_workdir=cd_command(job_workdir),
             setup_commands=setup_commands,
             cmd=body,
         )
@@ -227,7 +224,7 @@ class JobManager:
             output_directives=self.scheduler.output_directives(run_dir),
             scheduler=self.scheduler,
             workdir=workdir,
-            job_workdir=shlex.quote(workdir),
+            cd_job_workdir=cd_command(workdir),
             setup_commands=setup_commands,
             cmd=body,
         )

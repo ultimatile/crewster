@@ -25,7 +25,7 @@ from .run import RunManager
 from .scheduler import JobDetail, JobIdRejectedError, SchedulerError
 from .ssh import COMMAND_ERRORS, SSHError, SSHManager
 from .sync import SyncManager
-from .workdir import resolve_workdir
+from .workdir import cd_command, resolve_workdir
 
 
 class SchedulerChoice(str, Enum):
@@ -534,12 +534,9 @@ def exec_cmd(
 
     # Build script: set -e → cd → env setup (items whose scope includes exec)
     # → user command
-    import shlex
-
     lines = [
         "set -e",
-        # As in JOB_TEMPLATE, CDPATH must not redirect a relative path.
-        f"CDPATH= cd {shlex.quote(job_workdir)}",
+        cd_command(job_workdir),
         *setup_commands,
         cmd,
     ]

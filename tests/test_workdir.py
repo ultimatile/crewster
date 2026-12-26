@@ -1,11 +1,15 @@
 """Remote workdir resolution tests"""
 
+import os
+import subprocess
+from pathlib import Path
+
 import pytest
 from rejection_fixtures import make_ssh_failure
 
 from crewster.config import SHELL_SPECIAL
 from crewster.ssh import CommandResult, SSHError, SSHManager
-from crewster.workdir import resolve_workdir
+from crewster.workdir import cd_command, resolve_workdir
 
 
 class FakeRemote(SSHManager):
@@ -137,3 +141,26 @@ def test_failed_lookup_is_not_reported_as_unset(
     with pytest.raises(SSHError) as excinfo:
         resolve_workdir(ssh, "/scratch/$USER")
     assert excinfo.value is error
+
+
+@pytest.mark.parametrize("name", ["proj", "-P", "-", "~", "a b'$HOME\"`id`$(id);&"])
+@pytest.mark.parametrize("absolute", [False, True])
+def test_cd_command_enters_exactly_the_directory(
+    tmp_path: Path, name: str, absolute: bool
+) -> None:
+    """Even when CDPATH and OLDPWD lead to another directory of the same name."""
+    start, elsewhere = tmp_path / "start", tmp_path / "elsewhere"
+    for parent in (start, elsewhere):
+        (parent / name).mkdir(parents=True)
+
+    command = cd_command(str(start / name) if absolute else name)
+    result = subprocess.run(
+        ["bash", "-c", f"{command} && pwd -P"],
+        cwd=start,
+        env={**os.environ, "CDPATH": str(elsewhere), "OLDPWD": str(elsewhere / name)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.stdout == f"{(start / name).resolve()}\n", result.stderr
