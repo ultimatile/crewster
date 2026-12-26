@@ -1918,6 +1918,24 @@ def test_workdir_option_is_resolved_like_the_config_value(
     run.assert_called_once_with("printenv", ["WORK"])
 
 
+@pytest.mark.parametrize(
+    "argv", [["sync"], ["exec", "hostname"], ["submit", "hostname"]], ids=" ".join
+)
+def test_empty_workdir_option_does_not_fall_back_to_the_config(
+    cli_runner: CliRunner,
+    temp_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    argv: list[str],
+) -> None:
+    """As from ``--workdir "$DEST"`` with ``DEST`` unset."""
+    monkeypatch.chdir(temp_dir)
+    _write_config(temp_dir)
+    with patch("crewster.ssh.subprocess.run") as run:
+        result = cli_runner.invoke(app, [*argv, "--workdir", ""])
+    assert_error(result, "Error: cannot resolve workdir '': it is empty")
+    run.assert_not_called()
+
+
 def test_variable_in_workdir_names_one_directory(temp_dir: Path) -> None:
     """``sync``, ``exec``, ``submit`` and ``job-output`` agree on the directory
     that a ``workdir`` with a variable names

@@ -264,7 +264,7 @@ therefore unset there. `ssh <host> printenv NAME` shows what crewster sees.
 
 These are errors, and the command stops before it changes anything:
 
-- an empty `workdir`, and a variable that is unset or empty
+- an empty `workdir` or `--workdir`, and a variable that is unset or empty
 - a value that contains anything other than ASCII letters, digits and
   `_@+=:,./-`
 - any other `$` form in `workdir`, such as `$(...)` or `${VAR:-default}`, and a

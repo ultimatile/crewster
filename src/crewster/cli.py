@@ -407,7 +407,7 @@ def sync(
 ):
     """Sync files bidirectionally with remote HPC cluster (push then pull)"""
     project_root, hpc_config = _load_config(config, project_dir)
-    if workdir:
+    if workdir is not None:
         hpc_config.cluster.workdir = workdir
 
     if push and pull:
@@ -507,7 +507,7 @@ def exec_cmd(
 ):
     """Execute a command on the login node (not via scheduler)"""
     project_root, hpc_config = _load_config(config, project_dir)
-    if workdir:
+    if workdir is not None:
         hpc_config.cluster.workdir = workdir
 
     if not cmd and not script:
@@ -563,7 +563,7 @@ def submit(
 ):
     """Submit a job to the scheduler"""
     project_root, hpc_config = _load_config(config, project_dir)
-    if workdir:
+    if workdir is not None:
         hpc_config.cluster.workdir = workdir
 
     if not cmd and not script:
