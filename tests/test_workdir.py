@@ -1,6 +1,7 @@
 """Remote workdir resolution tests"""
 
 import pytest
+from rejection_fixtures import make_ssh_failure
 
 from crewster.config import SHELL_SPECIAL
 from crewster.ssh import CommandResult, SSHError, SSHManager
@@ -25,9 +26,7 @@ class FakeRemote(SSHManager):
         (name,) = args
         self.lookups.append(name)
         if name not in self.env:
-            raise SSHError(
-                f"SSH command failed (exit 1): printenv {name}", returncode=1
-            )
+            raise make_ssh_failure("", cmd=f"printenv {name}")
         return CommandResult(returncode=0, stdout=f"{self.env[name]}\n", stderr="")
 
 

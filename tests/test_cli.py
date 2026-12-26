@@ -1815,7 +1815,7 @@ def test_status_unknown_id_does_not_create_runs_dir(cli_runner, temp_dir, monkey
 _UNRESOLVABLE_WORKDIRS = [
     pytest.param(
         "/scratch/${WORK}/proj",
-        SSHError("SSH command failed (exit 1): printenv WORK", returncode=1),
+        make_ssh_failure("", cmd="printenv WORK"),
         "WORK is not set",
         id="unset",
     ),

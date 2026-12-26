@@ -11,7 +11,8 @@ def _remote_variable(ssh_manager: SSHManager, name: str) -> str:
     try:
         result = ssh_manager.run_command("printenv", [name])
     except SSHError as e:
-        # printenv exits 1 for an unset variable; ssh itself exits 255.
+        # Exit code 1 is how printenv reports an unset variable. Whatever else
+        # on the remote host exits 1 before printenv runs looks the same.
         if e.returncode != 1:
             raise
         raise ValueError(
@@ -36,10 +37,10 @@ def resolve_workdir(ssh_manager: SSHManager, workdir: str) -> str:
 
     Raises ``ValueError`` when ``workdir`` contains any other ``$`` form or a
     character that ``_dq_forbidden_chars`` reports, when a value is unset, empty
-    or contains a shell special character, or when the resulting path starts with
+    or contains a ``SHELL_SPECIAL`` character, or when the resulting path starts with
     ``~``, as for ``~user``. An unset or empty value would otherwise name a
-    different directory. Any other error of ``SSHManager.run_command``, such as a
-    failed connection, propagates.
+    different directory. A lookup that exits 1 counts as unset. Any other error
+    of ``SSHManager.run_command``, such as a failed connection, propagates.
     """
     if bad := _dq_forbidden_chars(workdir):
         raise ValueError(
@@ -54,5 +55,8 @@ def resolve_workdir(ssh_manager: SSHManager, workdir: str) -> str:
     # rsync leaves a leading ~ for the remote shell to expand, and every other
     # command takes it literally.
     if path.startswith("~"):
-        raise ValueError(f"unsupported path {path!r}; only ~ and ~/ are expanded")
+        raise ValueError(
+            f"unsupported path {path!r}; "
+            "only a ~ or ~/ at the start of workdir itself is expanded"
+        )
     return path

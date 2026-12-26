@@ -22,4 +22,6 @@ def make_ssh_failure(stderr: str, cmd: str = "sacct -j r1") -> SSHError:
     """Build the SSHError that run_command raises for a non-zero remote exit,
     shaped like the real raise site (message + structured stderr and exit
     code)."""
-    return SSHError(f"SSH command failed (exit 1): {cmd}", stderr=stderr, returncode=1)
+    return SSHError(
+        f"SSH command failed (exit 1): {cmd}", stderr=stderr or None, returncode=1
+    )

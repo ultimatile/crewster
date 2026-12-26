@@ -254,9 +254,9 @@ tables) have no fixed set of names and are not checked this way.
 
 `workdir` and `--workdir` can start with `~` and can contain `$NAME` or
 `${NAME}` references, e.g. `workdir = "/scratch/${USER}/proj"`. crewster reads
-their values on the cluster, and every command uses the resulting path. Quote a
-`--workdir` value with a reference in single quotes, or your local shell expands
-it first.
+their values on the cluster, and every command that uses `workdir` gets the same
+path. Put a `--workdir` value that has a `~` or a reference in single quotes, or
+your local shell expands it first.
 
 The values come from the environment of commands run over SSH, which is usually
 not a login shell. A variable that your site sets only for login shells is
@@ -265,10 +265,15 @@ therefore unset there. `ssh <host> printenv NAME` shows what crewster sees.
 These are errors, and the command stops before it changes anything:
 
 - a variable that is unset or empty
-- a value that contains a space or a shell special character
+- a value that contains a space, a newline or one of `` ;|&`$<>\'" ``
 - any other `$` form in `workdir`, such as `$(...)` or `${VAR:-default}`, and a
   backtick, `"`, backslash or newline
 - a path that still starts with `~` after that, such as `~user/proj`
+
+With macOS's built-in openrsync (see [rsync Note](#rsync-note)), also avoid
+spaces and shell special characters such as `;` anywhere in `workdir`. It passes
+the path to the remote shell unquoted, so `crewster sync` would copy to another
+directory or run part of the path as a command.
 
 ### Environment Setup
 

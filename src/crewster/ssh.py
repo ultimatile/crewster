@@ -21,9 +21,10 @@ class SSHError(Exception):
     string, whose format is a display concern. ``None`` when the failure
     had no captured stderr (or the raise site predates capture).
 
-    ``returncode`` is the exit code of the ``ssh`` process: the remote
-    command's own, or 255 when ssh itself failed. ``None`` when the error does
-    not come from a command's exit code.
+    ``returncode`` is the exit code of the ``ssh`` process as ``subprocess``
+    reports it: the remote command's own, 255 when ssh itself failed, or a
+    negative number when a signal ended ssh. ``None`` when the error does not
+    come from a command's exit code.
     """
 
     def __init__(

@@ -598,6 +598,24 @@ class TestJobManagerTemplate:
         # Output paths still use base workdir
         assert "--output=/scratch/user/proj/.crewster/runs/test_run" in script
 
+    def test_submit_run_looks_up_a_variable_once(
+        self, mock_ssh_manager: MagicMock, sample_config: HpcConfig
+    ) -> None:
+        sample_config.cluster.workdir = "/scratch/${USER}/proj"
+        manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
+        # The value of USER, and also the job ID that sbatch prints.
+        mock_ssh_manager.run_command.return_value = MagicMock(stdout="77\n")
+
+        manager.submit_run(_make_run())
+
+        run_dir = "/scratch/77/proj/.crewster/runs/test_run"
+        assert [c.args for c in mock_ssh_manager.run_command.call_args_list] == [
+            ("printenv", ["USER"]),
+            ("mkdir", ["-p", run_dir]),
+            ("tee", [f"{run_dir}/job.sh"]),
+            ("sbatch", ["--parsable", f"{run_dir}/job.sh"]),
+        ]
+
     @pytest.mark.parametrize("submit", [_render_script, _submit_job_script])
     def test_unsafe_workdir_is_rejected(
         self,
@@ -1026,7 +1044,7 @@ class TestJobManagerHoistsUserDirectives:
 class TestJobScriptDirectory:
     """The rendered job script, run by bash from a directory other than the job's."""
 
-    # A plain name, and one in which a shell would expand or run every part.
+    # A plain name, and one with characters that a shell interprets.
     @pytest.fixture(
         params=["job", "a b'$HOME\"`touch bt.txt`$(touch cs.txt);&"],
         ids=["plain", "shell-chars"],
