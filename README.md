@@ -265,16 +265,17 @@ therefore unset there. `ssh <host> printenv NAME` shows what crewster sees.
 These are errors, and the command stops before it changes anything:
 
 - a variable that is unset or empty
-- a value that contains a space, a newline or one of `` ;|&`$<>\'" ``
+- a value that contains anything other than ASCII letters, digits and
+  `_@+=:,./-`
 - any other `$` form in `workdir`, such as `$(...)` or `${VAR:-default}`, and a
-  backtick, `"`, backslash or newline
-- a path that still starts with `~` after that, such as `~user/proj`
+  backtick, `"`, backslash, newline or NUL
+- any other leading `~` form in `workdir`, such as `~user/proj`
 
-With rsync before 3.2.4 or macOS's built-in openrsync (see
-[rsync Note](#rsync-note)), also avoid spaces and shell special characters such
-as `;` anywhere in `workdir`. They pass the path to the remote shell unquoted, so
-`crewster sync` would copy to another directory or run part of the path as a
-command.
+crewster accepts other characters in the text that you write in `workdir` itself,
+but a shell, rsync or the scheduler can interpret some of them, and then the
+commands use different directories or run part of the path as a command. So use
+only the characters listed above for values there too, and do not start the path
+with `-` or `:`.
 
 ### Environment Setup
 

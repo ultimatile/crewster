@@ -28,7 +28,7 @@ class SyncManager:
 
     @cached_property
     def workdir(self) -> str:
-        """The remote workdir as a literal path. See ``resolve_workdir`` for
+        """The resolved remote workdir. See ``resolve_workdir`` for
         what it raises."""
         return resolve_workdir(self.ssh_manager, self.config.cluster.workdir)
 

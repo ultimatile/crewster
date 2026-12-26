@@ -1,9 +1,16 @@
 """Resolution of the remote working directory"""
 
+import re
 from functools import cache, partial
 
-from .config import _SAFE_VAR_REF, SHELL_SPECIAL, _dq_forbidden_chars
+from .config import _SAFE_VAR_REF, _dq_forbidden_chars
 from .ssh import SSHError, SSHManager
+
+# The characters that a variable's value can hold. Nothing that receives the path
+# interprets them, except a - or : that starts the whole path. Besides what a shell
+# interprets, they leave out wildcards and ~, which rsync leaves for the remote
+# shell to expand, and %, which Slurm expands in output paths.
+_LITERAL_CHARS = re.compile(r"[\w@+=:,./-]", re.ASCII)
 
 
 def _remote_variable(ssh_manager: SSHManager, name: str) -> str:
@@ -21,7 +28,7 @@ def _remote_variable(ssh_manager: SSHManager, name: str) -> str:
     value = result.stdout.removesuffix("\n")
     if not value:
         raise ValueError(f"{name} is empty in the environment of commands run over SSH")
-    if bad := SHELL_SPECIAL & set(value):
+    if bad := set(_LITERAL_CHARS.sub("", value)):
         raise ValueError(
             f"the remote value of {name} contains unsupported characters: "
             f"{''.join(sorted(bad))!r}"
@@ -30,33 +37,30 @@ def _remote_variable(ssh_manager: SSHManager, name: str) -> str:
 
 
 def resolve_workdir(ssh_manager: SSHManager, workdir: str) -> str:
-    """Return the remote directory that ``workdir`` names, as a literal path.
+    """Return the path of the remote directory that ``workdir`` names.
 
     A leading ``~`` (alone or before ``/``) and ``$NAME`` / ``${NAME}``
     references are replaced with their values on the remote host.
 
     Raises ``ValueError`` when ``workdir`` contains any other ``$`` form or a
-    character that ``_dq_forbidden_chars`` reports, when a value is unset, empty
-    or contains a ``SHELL_SPECIAL`` character, or when the resulting path starts with
-    ``~``, as for ``~user``. An unset or empty value would otherwise name a
-    different directory. A lookup that exits 1 counts as unset. Any other error
-    of ``SSHManager.run_command``, such as a failed connection, propagates.
+    character that ``_dq_forbidden_chars`` reports, when it starts with another
+    ``~`` form, such as ``~user``, or when a value is unset, empty or contains a
+    character outside ``_LITERAL_CHARS``. An unset or empty value would otherwise
+    name a different directory. A lookup that exits 1 counts as unset. Any other
+    error of ``SSHManager.run_command``, such as a failed connection, propagates.
+
+    Other characters in the text of ``workdir`` itself are accepted, although a
+    shell, rsync or the scheduler can interpret some of them.
     """
     if bad := _dq_forbidden_chars(workdir):
         raise ValueError(
             f"unsupported characters {''.join(sorted(bad))!r}; "
             "only $NAME and ${NAME} references are expanded"
         )
+    in_home = workdir == "~" or workdir.startswith("~/")
+    if workdir.startswith("~") and not in_home:
+        # rsync would let the remote shell expand it, unlike every other command.
+        raise ValueError("a leading ~ is expanded only alone or before /")
     lookup = cache(partial(_remote_variable, ssh_manager))
-    prefix, rest = "", workdir
-    if workdir == "~" or workdir.startswith("~/"):
-        prefix, rest = lookup("HOME"), workdir[1:]
-    path = prefix + _SAFE_VAR_REF.sub(lambda m: lookup(m["braced"] or m["bare"]), rest)
-    # rsync leaves a leading ~ for the remote shell to expand, and every other
-    # command takes it literally.
-    if path.startswith("~"):
-        raise ValueError(
-            f"unsupported path {path!r}; "
-            "only a ~ or ~/ at the start of workdir itself is expanded"
-        )
-    return path
+    prefix, rest = (lookup("HOME"), workdir[1:]) if in_home else ("", workdir)
+    return prefix + _SAFE_VAR_REF.sub(lambda m: lookup(m["braced"] or m["bare"]), rest)

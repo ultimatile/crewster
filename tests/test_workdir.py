@@ -41,14 +41,15 @@ class FakeRemote(SSHManager):
         ("/scratch/$USER", "/scratch/alice"),
         ("$HOME/proj", "/home/alice/proj"),
         ("/work/$GROUP/${USER}_dev", "/work/phys/alice_dev"),
-        # A value is not scanned again.
-        ("/scratch/$TILDE/proj", "/scratch/~/proj"),
+        ("/work/$PLAIN", "/work/aZ09_@+=:,./-"),
     ],
 )
 def test_references_are_replaced_with_remote_values(
     workdir: str, expected: str
 ) -> None:
-    ssh = FakeRemote(HOME="/home/alice", USER="alice", GROUP="phys", TILDE="~")
+    ssh = FakeRemote(
+        HOME="/home/alice", USER="alice", GROUP="phys", PLAIN="aZ09_@+=:,./-"
+    )
     assert resolve_workdir(ssh, workdir) == expected
 
 
@@ -90,15 +91,13 @@ def test_other_expansions_and_unsafe_characters_fail_before_ssh(workdir: str) ->
     assert ssh.lookups == []
 
 
-@pytest.mark.parametrize(
-    ("workdir", "path"),
-    [("~bob", "~bob"), ("~bob/$USER", "~bob/alice"), ("$TILDE/proj", "~/proj")],
-)
-def test_path_that_still_starts_with_tilde_fails(workdir: str, path: str) -> None:
+@pytest.mark.parametrize("workdir", ["~bob", "~bob/$USER", "~$USER/proj"])
+def test_other_leading_tilde_form_fails_before_ssh(workdir: str) -> None:
     """rsync would let the remote shell expand it, unlike the other commands."""
-    ssh = FakeRemote(HOME="/home/alice", USER="alice", TILDE="~")
-    with pytest.raises(ValueError, match=f"unsupported path '{path}'"):
+    ssh = FakeRemote(HOME="/home/alice", USER="alice")
+    with pytest.raises(ValueError, match="leading ~"):
         resolve_workdir(ssh, workdir)
+    assert ssh.lookups == []
 
 
 @pytest.mark.parametrize("workdir", ["/scratch/${WORK}/proj", "$WORK"])
@@ -112,12 +111,12 @@ def test_unset_or_empty_variable_fails(
         resolve_workdir(FakeRemote(**env), workdir)
 
 
-@pytest.mark.parametrize("char", sorted(SHELL_SPECIAL))
+@pytest.mark.parametrize("char", sorted(SHELL_SPECIAL | set("~*?[]{}()#!%\t\x00é")))
 @pytest.mark.parametrize(("workdir", "name"), [("~/proj", "HOME"), ("$WORK", "WORK")])
-def test_shell_special_character_in_value_fails(
+def test_character_outside_the_allowed_set_in_value_fails(
     workdir: str, name: str, char: str
 ) -> None:
-    ssh = FakeRemote(**{name: f"/s3cret{char}x"})
+    ssh = FakeRemote(**{name: f"/s3cret{char}"})
     with pytest.raises(ValueError, match=f"value of {name} contains") as excinfo:
         resolve_workdir(ssh, workdir)
     assert repr(char) in str(excinfo.value)

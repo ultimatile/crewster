@@ -19,7 +19,8 @@ from .scheduler import (
 from .ssh import CommandResult, SSHError, SSHManager
 from .workdir import resolve_workdir
 
-# ``job_workdir`` is rendered already shell-quoted.
+# ``job_workdir`` is rendered already shell-quoted. With CDPATH set, ``cd`` could
+# enter another directory when the path is relative.
 JOB_TEMPLATE = """#!/bin/bash
 {% for directive in directives %}
 {{ directive }}
@@ -31,7 +32,7 @@ JOB_TEMPLATE = """#!/bin/bash
 {{ directive }}
 {% endfor %}
 
-cd {{ job_workdir }} || exit 1
+CDPATH= cd {{ job_workdir }} || exit 1
 
 {% for cmd in setup_commands %}
 {{ cmd }}
@@ -113,7 +114,7 @@ class JobManager:
 
     @cached_property
     def workdir(self) -> str:
-        """The remote workdir as a literal path. See ``resolve_workdir`` for
+        """The resolved remote workdir. See ``resolve_workdir`` for
         what it raises."""
         return resolve_workdir(self.ssh_manager, self.config.cluster.workdir)
 

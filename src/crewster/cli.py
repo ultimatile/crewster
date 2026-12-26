@@ -538,7 +538,8 @@ def exec_cmd(
 
     lines = [
         "set -e",
-        f"cd {shlex.quote(job_workdir)}",
+        # As in JOB_TEMPLATE, CDPATH must not redirect a relative path.
+        f"CDPATH= cd {shlex.quote(job_workdir)}",
         *setup_commands,
         cmd,
     ]

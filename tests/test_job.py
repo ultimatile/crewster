@@ -1,5 +1,6 @@
 """Job manager tests"""
 
+import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -1088,6 +1089,31 @@ class TestJobScriptDirectory:
             text=True,
             check=False,
         )
+
+    @pytest.mark.parametrize("submit", [_render_script, _submit_job_script])
+    def test_cdpath_does_not_redirect_a_relative_workdir(
+        self,
+        mock_ssh_manager: MagicMock,
+        sample_config: HpcConfig,
+        tmp_path: Path,
+        submit: Callable[[JobManager, str], str],
+    ) -> None:
+        sample_config.env = EnvConfig()
+        sample_config.cluster.workdir = "proj"
+        manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
+        for parent in ("start", "elsewhere"):
+            (tmp_path / parent / "proj").mkdir(parents=True)
+
+        result = subprocess.run(
+            ["bash", "-c", submit(manager, "pwd -P")],
+            cwd=tmp_path / "start",
+            env={**os.environ, "CDPATH": str(tmp_path / "elsewhere")},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        assert result.stdout == f"{(tmp_path / 'start' / 'proj').resolve()}\n"
 
     def test_missing_directory_stops_the_job(
         self,
