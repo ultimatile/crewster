@@ -37,9 +37,9 @@ def resolve_workdir(ssh_manager: SSHManager, workdir: str) -> str:
     Raises ``ValueError`` when ``workdir`` contains any other ``$`` form or a
     character that ``_dq_forbidden_chars`` reports, when a value is unset, empty
     or contains a shell special character, or when the resulting path starts with
-    ``~``, as for ``~user``. An unset or empty value would
-    otherwise name a different directory. Any other error of
-    ``SSHManager.run_command``, such as a failed connection, propagates.
+    ``~``, as for ``~user``. An unset or empty value would otherwise name a
+    different directory. Any other error of ``SSHManager.run_command``, such as a
+    failed connection, propagates.
     """
     if bad := _dq_forbidden_chars(workdir):
         raise ValueError(
