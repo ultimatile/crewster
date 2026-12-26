@@ -264,18 +264,18 @@ therefore unset there. `ssh <host> printenv NAME` shows what crewster sees.
 
 These are errors, and the command stops before it changes anything:
 
-- a variable that is unset or empty
+- an empty `workdir`, and a variable that is unset or empty
 - a value that contains anything other than ASCII letters, digits and
   `_@+=:,./-`
 - any other `$` form in `workdir`, such as `$(...)` or `${VAR:-default}`, and a
   backtick, `"`, backslash, newline or NUL
 - any other leading `~` form in `workdir`, such as `~user/proj`
+- a resulting path that starts with `-` or `:`
 
 crewster accepts other characters in the text that you write in `workdir` itself,
 but a shell, rsync or the scheduler can interpret some of them, and then the
 commands use different directories or run part of the path as a command. So use
-only the characters listed above for values there too, and do not start the path
-with `-` or `:`.
+only the characters listed above for values there too.
 
 ### Environment Setup
 

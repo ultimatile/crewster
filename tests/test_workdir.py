@@ -66,6 +66,11 @@ def test_path_without_references_needs_no_ssh(workdir: str) -> None:
     assert ssh.lookups == []
 
 
+def test_empty_workdir_fails() -> None:
+    with pytest.raises(ValueError, match="empty"):
+        resolve_workdir(FakeRemote(), "")
+
+
 def test_repeated_reference_is_looked_up_once() -> None:
     ssh = FakeRemote(HOME="/home/alice", USER="alice")
     resolved = resolve_workdir(ssh, "~/$USER/${USER}$HOME")
@@ -102,6 +107,16 @@ def test_other_leading_tilde_form_fails_before_ssh(workdir: str) -> None:
     with pytest.raises(ValueError, match="leading ~"):
         resolve_workdir(ssh, workdir)
     assert ssh.lookups == []
+
+
+@pytest.mark.parametrize("first", ["-", ":"])
+@pytest.mark.parametrize("workdir", ["{first}x/proj", "$WORK/proj", "${{WORK}}"])
+def test_path_that_starts_like_an_option_or_daemon_address_fails(
+    workdir: str, first: str
+) -> None:
+    ssh = FakeRemote(WORK=f"{first}x")
+    with pytest.raises(ValueError, match=f"must not start with '{first}'"):
+        resolve_workdir(ssh, workdir.format(first=first))
 
 
 @pytest.mark.parametrize("workdir", ["/scratch/${WORK}/proj", "$WORK"])

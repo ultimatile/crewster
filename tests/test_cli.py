@@ -592,6 +592,17 @@ def test_exec_skips_job_scoped_setup(cli_runner, temp_dir, monkeypatch):
     ]
 
 
+def test_exec_enters_a_relative_workdir_through_cd_command(
+    cli_runner: CliRunner, temp_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(temp_dir)
+    _write_config(temp_dir, workdir="proj")
+    with patch("crewster.ssh.SSHManager.run_script", return_value=0) as run_script:
+        result = cli_runner.invoke(app, ["exec", "hostname"])
+    assert result.exit_code == 0, result.output
+    run_script.assert_called_once_with("set -e\ncd ./proj\nhostname")
+
+
 _INVALID_SETUP_TOML = (
     "[cluster]\nhost = 'test'\nworkdir = '~/proj'\n"
     "[env]\nsetup = [{module = 'gcc', on = 'jobs'}]\n"
