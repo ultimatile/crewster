@@ -20,11 +20,22 @@ class SSHError(Exception):
     scheduler's job-id rejection signature) without parsing the message
     string, whose format is a display concern. ``None`` when the failure
     had no captured stderr (or the raise site predates capture).
+
+    ``returncode`` is the exit code of the ``ssh`` process: the remote
+    command's own, or 255 when ssh itself failed. ``None`` when the error does
+    not come from a command's exit code.
     """
 
-    def __init__(self, message: str, *, stderr: str | None = None):
+    def __init__(
+        self,
+        message: str,
+        *,
+        stderr: str | None = None,
+        returncode: int | None = None,
+    ):
         super().__init__(message)
         self.stderr = stderr
+        self.returncode = returncode
 
 
 @dataclass
@@ -149,7 +160,11 @@ class SSHManager:
                 parts.append(f"stderr:\n{result.stderr.rstrip()}")
             # Empty stderr is normalized to None so the field stays a
             # reliable "no captured stderr" sentinel per the class docstring.
-            raise SSHError("\n".join(parts), stderr=result.stderr or None)
+            raise SSHError(
+                "\n".join(parts),
+                stderr=result.stderr or None,
+                returncode=result.returncode,
+            )
 
         return CommandResult(
             returncode=result.returncode,

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Stand-in for ssh: run the remote command here, as the user "alice".
+while [ $# -gt 0 ]; do
+    case "$1" in
+    -o) shift 2 ;;
+    -*) shift ;;
+    *) break ;;
+    esac
+done
+shift # the host
+USER=alice exec sh -c "$*"

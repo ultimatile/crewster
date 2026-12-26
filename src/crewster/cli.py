@@ -2,6 +2,7 @@
 
 import os
 import tomllib
+from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
 from typing import Annotated, NoReturn
@@ -22,8 +23,9 @@ from .job import JobManager, JobStatus
 from .main import app
 from .run import RunManager
 from .scheduler import JobDetail, JobIdRejectedError, SchedulerError
-from .ssh import SSHManager
+from .ssh import COMMAND_ERRORS, SSHError, SSHManager
 from .sync import SyncManager
+from .workdir import resolve_workdir
 
 
 class SchedulerChoice(str, Enum):
@@ -259,6 +261,23 @@ def _load_config(
     return project_root, hpc_config
 
 
+def _workdir_or_exit(hpc_config: HpcConfig, resolve: Callable[[], str]) -> str:
+    """Return ``resolve()``, the resolved remote workdir, or print why it cannot
+    be resolved and exit 1.
+
+    A command that uses the workdir calls this before any other remote work and
+    before it creates anything locally. A command that works through a manager
+    passes a ``resolve`` that reads the manager's ``workdir``, which the manager
+    then keeps.
+    """
+    try:
+        return resolve()
+    except (SSHError, *COMMAND_ERRORS) as e:
+        _exit_error(
+            f"Error: cannot resolve workdir {hpc_config.cluster.workdir!r}: {e}"
+        )
+
+
 def _exit_run_not_found(id: str, run_manager: RunManager) -> NoReturn:
     """Report a failed run lookup, with a hint if no run is recorded, and exit 1.
 
@@ -396,6 +415,7 @@ def sync(
 
     ssh = SSHManager(host=hpc_config.cluster.host)
     sync_manager = SyncManager(ssh_manager=ssh, config=hpc_config)
+    _workdir_or_exit(hpc_config, lambda: sync_manager.workdir)
     local_path = project_root
     use_checksum = hpc_config.sync.compare == "checksum"
 
@@ -507,14 +527,9 @@ def exec_cmd(
 
     ssh = SSHManager(host=hpc_config.cluster.host)
 
-    # Resolve ~ in workdir
-    remote_workdir = hpc_config.cluster.workdir
-    if remote_workdir.startswith("~/") or remote_workdir == "~":
-        result = ssh.run_command("printenv", ["HOME"])
-        home = result.stdout.strip()
-        remote_workdir = (
-            remote_workdir.replace("~", home, 1) if remote_workdir != "~" else home
-        )
+    remote_workdir = _workdir_or_exit(
+        hpc_config, lambda: resolve_workdir(ssh, hpc_config.cluster.workdir)
+    )
     job_workdir = str(Path(remote_workdir) / cwd_relative)
 
     # Build script: set -e → cd → env setup (items whose scope includes exec)
@@ -579,11 +594,12 @@ def submit(
     except ValueError:
         cwd_relative = Path(".")
 
+    job_manager = JobManager(ssh_manager=ssh, config=hpc_config)
+    _workdir_or_exit(hpc_config, lambda: job_manager.workdir)
+
     runs_dir = project_root / ".crewster" / "runs"
     run_manager = RunManager(config=hpc_config, runs_dir=runs_dir)
     run = run_manager.create_run(cmd, git_commit=git_commit)
-
-    job_manager = JobManager(ssh_manager=ssh, config=hpc_config)
 
     job_id = job_manager.submit_run(run, cwd_relative=cwd_relative)
     run.job_id = job_id
@@ -798,6 +814,7 @@ def job_output(
 
     ssh = SSHManager(host=hpc_config.cluster.host)
     job_manager = JobManager(ssh_manager=ssh, config=hpc_config)
+    _workdir_or_exit(hpc_config, lambda: job_manager.workdir)
 
     if follow:
         rc = job_manager.tail_job_output(run.run_id, run.job_id, error=error)

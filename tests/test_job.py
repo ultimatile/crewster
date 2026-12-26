@@ -421,9 +421,10 @@ class TestJobManagerIdRejection:
 
         with pytest.raises(JobIdRejectedError) as exc_info:
             manager.get_job_status("r1")
-        # The structured stderr travels with the classified error so
-        # callers keep the scheduler's diagnostic without message parsing.
+        # The structured stderr and exit code travel with the classified error
+        # so callers keep the scheduler's diagnostic without message parsing.
         assert exc_info.value.stderr == SACCT_ID_REJECTION_STDERR
+        assert exc_info.value.returncode == 1
 
     def test_get_job_status_pjm_rejection_skips_history_fallback(
         self, mock_ssh_manager, pjm_config
@@ -587,43 +588,28 @@ class TestJobManagerTemplate:
         """Default cwd_relative=Path('.') uses workdir as job working directory"""
         manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
         script = _render_script(manager)
-        assert 'cd "/scratch/user/proj"' in script
+        assert "cd /scratch/user/proj ||" in script
 
     def test_render_job_script_with_subdirectory(self, mock_ssh_manager, sample_config):
         """cwd_relative appends subdirectory to workdir for job cd"""
         manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
         script = _render_script(manager, cwd_relative=Path("runs/bench1"))
-        assert 'cd "/scratch/user/proj/runs/bench1"' in script
+        assert "cd /scratch/user/proj/runs/bench1 ||" in script
         # Output paths still use base workdir
         assert "--output=/scratch/user/proj/.crewster/runs/test_run" in script
 
-    def test_render_job_script_quotes_workdir(self, mock_ssh_manager, sample_config):
-        """The `cd` line is double-quoted so `;` / whitespace in a workdir stay
-        inert while `${USER}`-style expansion is preserved."""
-        manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
-        script = _render_script(manager)
-        assert 'cd "' in script
-        assert "cd /scratch" not in script  # never the bare, unquoted form
-
-    def test_render_job_script_rejects_cwd_relative_breakout(
-        self, mock_ssh_manager, sample_config
-    ):
-        """A maliciously-named local subdir must not escape the quoted `cd`;
-        the render choke point validates the combined job_workdir, and its
-        error shows that path."""
-        manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
-        with pytest.raises(ValueError, match="Unsafe characters") as excinfo:
-            _render_script(manager, cwd_relative=Path('a"; touch /tmp/pwned; echo "b'))
-        assert "job workdir '/scratch/user/proj/a\"; touch" in str(excinfo.value)
-
-    def test_submit_job_unsafe_workdir_error_shows_path(
-        self, mock_ssh_manager, sample_config
-    ):
+    @pytest.mark.parametrize("submit", [_render_script, _submit_job_script])
+    def test_unsafe_workdir_is_rejected(
+        self,
+        mock_ssh_manager: MagicMock,
+        sample_config: HpcConfig,
+        submit: Callable[[JobManager], str],
+    ) -> None:
         sample_config.cluster.workdir = "/scratch/$(id)/proj"
         manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
-        with pytest.raises(ValueError, match="Unsafe characters") as excinfo:
-            manager.submit_job("echo hi")
-        assert "job workdir '/scratch/$(id)/proj'" in str(excinfo.value)
+        with pytest.raises(ValueError, match="unsupported characters"):
+            submit(manager)
+        mock_ssh_manager.run_command.assert_not_called()
 
     def test_render_job_script_pjm_emits_pjm_output_directives(self, mock_ssh_manager):
         """PJM jobs must emit ``#PJM -o`` / ``#PJM -e`` for the bookkeeping
@@ -951,7 +937,7 @@ class TestJobManagerHoistsUserDirectives:
 
         # User directive lands in the prologue, before `cd`.
         array_idx = script.index("#SBATCH --array=1-10%5")
-        cd_idx = script.index('cd "/scratch/user/proj"')
+        cd_idx = script.index("cd /scratch/user/proj ||")
         assert array_idx < cd_idx
         # And before the template's hardcoded --output= bookkeeping line, so
         # crewster's run-tracking output path always wins over any user override.
@@ -974,7 +960,7 @@ class TestJobManagerHoistsUserDirectives:
         cmd = '#!/bin/bash\n#PJM -L "rscgrp=small"\n#PJM -j\n#PJM -N myjob\necho pjm\n'
         script = _render_script(manager, cmd)
 
-        cd_idx = script.index('cd "/scratch/user/proj"')
+        cd_idx = script.index("cd /scratch/user/proj ||")
         for directive in ('#PJM -L "rscgrp=small"', "#PJM -j", "#PJM -N myjob"):
             assert directive in script
             assert script.index(directive) < cd_idx
@@ -1032,13 +1018,22 @@ class TestJobManagerHoistsUserDirectives:
         cmd = "#!/bin/bash\n#SBATCH --array=1-5\necho hi\n"
         script = _submit_job_script(manager, cmd)
 
-        cd_idx = script.index('cd "/scratch/user/proj"')
+        cd_idx = script.index("cd /scratch/user/proj ||")
         assert script.index("#SBATCH --array=1-5") < cd_idx
         assert script.count("#!/bin/bash") == 1
 
 
 class TestJobScriptDirectory:
     """The rendered job script, run by bash from a directory other than the job's."""
+
+    # A plain name, and one in which a shell would expand or run every part.
+    @pytest.fixture(
+        params=["job", "a b'$HOME\"`touch bt.txt`$(touch cs.txt);&"],
+        ids=["plain", "shell-chars"],
+    )
+    def job_dir(self, request: pytest.FixtureRequest, tmp_path: Path) -> Path:
+        """The job's directory, not created."""
+        return tmp_path / request.param
 
     @pytest.fixture(params=["submit_run", "submit_job"])
     def run_job_script(
@@ -1047,19 +1042,21 @@ class TestJobScriptDirectory:
         mock_ssh_manager: MagicMock,
         sample_config: HpcConfig,
         tmp_path: Path,
+        job_dir: Path,
     ) -> Callable[[], subprocess.CompletedProcess[str]]:
         """Return a function that runs the script one submission path renders
-        for a job in ``tmp_path / "job"``. In that script, setup and the command
-        each create a file by relative path, and the command exits 7."""
+        for a job in ``job_dir``. In that script, setup and the command each
+        create a file by relative path, and the command exits 7."""
         cmd = "touch cmd.txt; exit 7"
         sample_config.env = EnvConfig(setup=[{"touch": ["setup.txt"]}])
         manager = JobManager(ssh_manager=mock_ssh_manager, config=sample_config)
         if request.param == "submit_run":
             sample_config.cluster.workdir = str(tmp_path)
-            script = _render_script(manager, cmd, cwd_relative=Path("job"))
+            script = _render_script(manager, cmd, cwd_relative=Path(job_dir.name))
         else:
             # submit_job has no cwd_relative, so the workdir is the job's directory.
-            sample_config.cluster.workdir = str(tmp_path / "job")
+            # Set as if resolved: resolution rejects some of these characters.
+            manager.workdir = str(job_dir)
             script = _submit_job_script(manager, cmd)
 
         script_path = tmp_path / "job.sh"
@@ -1078,11 +1075,12 @@ class TestJobScriptDirectory:
         self,
         run_job_script: Callable[[], subprocess.CompletedProcess[str]],
         tmp_path: Path,
+        job_dir: Path,
     ) -> None:
         result = run_job_script()
 
         assert result.returncode == 1
-        assert str(tmp_path / "job") in result.stderr
+        assert str(job_dir) in result.stderr
         # Neither setup nor the command ran, in the start directory or elsewhere.
         assert list(tmp_path.rglob("*.txt")) == []
 
@@ -1090,13 +1088,14 @@ class TestJobScriptDirectory:
         self,
         run_job_script: Callable[[], subprocess.CompletedProcess[str]],
         tmp_path: Path,
+        job_dir: Path,
     ) -> None:
-        (tmp_path / "job").mkdir()
+        job_dir.mkdir()
 
         result = run_job_script()
 
         assert result.returncode == 7
         assert set(tmp_path.rglob("*.txt")) == {
-            tmp_path / "job" / "setup.txt",
-            tmp_path / "job" / "cmd.txt",
+            job_dir / "setup.txt",
+            job_dir / "cmd.txt",
         }

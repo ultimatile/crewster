@@ -20,5 +20,6 @@ PJSTAT_ID_REJECTION_STDERR = "[ERR.] PJM 0211 pjstat Invalid jobid: r1.\n"
 
 def make_ssh_failure(stderr: str, cmd: str = "sacct -j r1") -> SSHError:
     """Build the SSHError that run_command raises for a non-zero remote exit,
-    shaped like the real raise site (message + structured stderr)."""
-    return SSHError(f"SSH command failed (exit 1): {cmd}", stderr=stderr)
+    shaped like the real raise site (message + structured stderr and exit
+    code)."""
+    return SSHError(f"SSH command failed (exit 1): {cmd}", stderr=stderr, returncode=1)

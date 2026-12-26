@@ -143,6 +143,28 @@ class TestRemoteDir:
         mock_ssh_manager.run_command.assert_any_call("printenv", ["HOME"])
         mock_ssh_manager.run_command.assert_any_call("mkdir", ["-p", "/home/user/proj"])
 
+    def test_workdir_is_resolved_once(self, mock_ssh_manager, sample_config):
+        sample_config.cluster.workdir = "/scratch/${USER}/proj"
+        manager = SyncManager(ssh_manager=mock_ssh_manager, config=sample_config)
+        mock_ssh_manager.run_command.return_value = MagicMock(stdout="alice\n")
+
+        assert manager.remote_dir_exists() is True
+        manager.ensure_remote_dir()
+
+        assert [c.args for c in mock_ssh_manager.run_command.call_args_list] == [
+            ("printenv", ["USER"]),
+            ("test", ["-d", "/scratch/alice/proj"]),
+            ("mkdir", ["-p", "/scratch/alice/proj"]),
+        ]
+
+    def test_unresolved_workdir_is_not_a_missing_directory(
+        self, mock_ssh_manager, sample_config
+    ):
+        sample_config.cluster.workdir = "/scratch/$(id)/proj"
+        manager = SyncManager(ssh_manager=mock_ssh_manager, config=sample_config)
+        with pytest.raises(ValueError, match="unsupported characters"):
+            manager.remote_dir_exists()
+
     def test_remote_dir_exists_uses_resolve(self, mock_ssh_manager, sample_config):
         manager = SyncManager(ssh_manager=mock_ssh_manager, config=sample_config)
         assert manager.remote_dir_exists() is True

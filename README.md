@@ -250,6 +250,26 @@ silently leave its setting at the default. The keys inside
 `[slurm.options]` and inside `setup` items (command keys and `export`
 tables) have no fixed set of names and are not checked this way.
 
+### Variables in `workdir`
+
+`workdir` and `--workdir` can start with `~` and can contain `$NAME` or
+`${NAME}` references, e.g. `workdir = "/scratch/${USER}/proj"`. crewster reads
+their values on the cluster, and every command uses the resulting path. Quote a
+`--workdir` value with a reference in single quotes, or your local shell expands
+it first.
+
+The values come from the environment of commands run over SSH, which is usually
+not a login shell. A variable that your site sets only for login shells is
+therefore unset there. `ssh <host> printenv NAME` shows what crewster sees.
+
+These are errors, and the command stops before it changes anything:
+
+- a variable that is unset or empty
+- a value that contains a space or a shell special character
+- any other `$` form in `workdir`, such as `$(...)` or `${VAR:-default}`, and a
+  backtick, `"`, backslash or newline
+- a path that still starts with `~` after that, such as `~user/proj`
+
 ### Environment Setup
 
 `setup` is a single ordered list of items. Each item is a table with one
