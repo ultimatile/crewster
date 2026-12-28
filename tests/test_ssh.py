@@ -151,10 +151,11 @@ class TestSSHManagerRunCommand:
             assert "stdout:\npartial output" in msg
             assert "stderr:\nwarning then error" in msg
 
-    def test_run_command_failure_carries_structured_stderr(self):
-        # The raised SSHError exposes the remote stderr as a field so
-        # callers (JobManager's id-rejection classification) can match
-        # scheduler signatures without parsing the display message.
+    def test_run_command_failure_carries_structured_fields(self):
+        # The raised SSHError exposes the remote stderr and the exit code
+        # as fields so callers (JobManager's id-rejection classification,
+        # resolve_workdir's unset-variable check) can classify the failure
+        # without parsing the display message.
         manager = SSHManager(host="myhpc")
         with patch("subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(
@@ -165,11 +166,14 @@ class TestSSHManagerRunCommand:
             with pytest.raises(SSHError) as exc_info:
                 manager.run_command("sacct", ["-j", "r1"])
             assert exc_info.value.stderr == SACCT_ID_REJECTION_STDERR
+            assert exc_info.value.returncode == 1
 
-    def test_ssherror_stderr_defaults_to_none(self):
-        # Raise sites that predate stderr capture (or have none) must
+    def test_ssherror_fields_default_to_none(self):
+        # Raise sites without a captured stderr or an exit code must
         # still construct with the message alone.
-        assert SSHError("boom").stderr is None
+        error = SSHError("boom")
+        assert error.stderr is None
+        assert error.returncode is None
 
     def test_run_command_failure_with_empty_streams_keeps_command_and_code(self):
         # Boundary case: command failed but produced no output. The

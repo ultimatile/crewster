@@ -11,17 +11,22 @@ from unittest.mock import MagicMock, patch
 import pytest
 import typer
 from cli_assertions import assert_error, assert_no_traceback
-from config_fixtures import CLUSTER_TOML, EXTRA_KEY_MESSAGE
+from config_fixtures import CLUSTER_FIELDS, CLUSTER_TOML, EXTRA_KEY_MESSAGE
 from rejection_fixtures import (
     PJSTAT_ID_REJECTION_STDERR,
     SACCT_ID_REJECTION_STDERR,
     make_ssh_failure,
 )
+from typer.testing import CliRunner
 
 from crewster import cli  # register commands
 from crewster.config import ClusterConfig, EnvConfig, HpcConfig
 from crewster.job import JobStatus
 from crewster.main import app
+from crewster.ssh import SSHError
+
+# Executables that stand in for ssh, rsync and sbatch.
+FAKE_CLUSTER = Path(__file__).parent / "fake_cluster"
 
 
 def test_help(cli_runner):
@@ -367,11 +372,14 @@ options = [["-L", "node=1"]]
     assert user_cfg.read_text() == before
 
 
-def _write_config(directory: Path, extra: str = "") -> Path:
-    """Write ``CLUSTER_TOML`` followed by ``extra`` to ``crewster.toml`` in
-    ``directory``, and return the file's path."""
+def _write_config(
+    directory: Path, extra: str = "", workdir: str = CLUSTER_FIELDS["workdir"]
+) -> Path:
+    """Write ``CLUSTER_TOML``, with its workdir replaced by ``workdir``, followed
+    by ``extra`` to ``crewster.toml`` in ``directory``, and return the file's
+    path."""
     path = directory / "crewster.toml"
-    path.write_text(CLUSTER_TOML + extra)
+    path.write_text(CLUSTER_TOML.replace(CLUSTER_FIELDS["workdir"], workdir) + extra)
     return path
 
 
@@ -582,6 +590,17 @@ def test_exec_skips_job_scoped_setup(cli_runner, temp_dir, monkeypatch):
     assert scripts == [
         "set -e\ncd /remote/proj\nmodule load execonly\nmodule load shared\nhostname"
     ]
+
+
+def test_exec_enters_a_relative_workdir_through_cd_command(
+    cli_runner: CliRunner, temp_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(temp_dir)
+    _write_config(temp_dir, workdir="proj")
+    with patch("crewster.ssh.SSHManager.run_script", return_value=0) as run_script:
+        result = cli_runner.invoke(app, ["exec", "hostname"])
+    assert result.exit_code == 0, result.output
+    run_script.assert_called_once_with("set -e\ncd ./proj\nhostname")
 
 
 _INVALID_SETUP_TOML = (
@@ -1800,3 +1819,147 @@ def test_status_unknown_id_does_not_create_runs_dir(cli_runner, temp_dir, monkey
 
     assert result.exit_code == 0
     assert not (temp_dir / ".crewster").exists()
+
+
+# Workdirs that cannot be resolved, each with the outcome of its remote lookup
+# and the reason the error gives.
+_UNRESOLVABLE_WORKDIRS = [
+    pytest.param(
+        "/scratch/${WORK}/proj",
+        make_ssh_failure("", cmd="printenv WORK"),
+        "WORK is not set",
+        id="unset",
+    ),
+    pytest.param(
+        "/scratch/$(id)/proj",
+        AssertionError("SSH must not be used for a rejected workdir"),
+        "unsupported characters '$'",
+        id="rejected",
+    ),
+    pytest.param(
+        "/scratch/${WORK}/proj",
+        SSHError("SSH command failed (exit 255): printenv WORK", returncode=255),
+        "SSH command failed (exit 255)",
+        id="ssh-failed",
+    ),
+    pytest.param(
+        "/scratch/${WORK}/proj",
+        FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), "ssh"),
+        "No such file or directory: 'ssh'",
+        id="ssh-missing",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["sync"],
+        ["sync", "--pull"],
+        ["sync", "--dry-run"],
+        ["exec", "hostname"],
+        ["submit", "hostname"],
+        ["job-output", "r1"],
+        ["job-output", "-f", "r1"],
+    ],
+    ids=" ".join,
+)
+@pytest.mark.parametrize(("workdir", "lookup_error", "reason"), _UNRESOLVABLE_WORKDIRS)
+def test_unresolvable_workdir_stops_the_command(
+    cli_runner: CliRunner,
+    temp_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    argv: list[str],
+    workdir: str,
+    lookup_error: Exception,
+    reason: str,
+) -> None:
+    """The command prints an error and exits 1 before it does anything else, on
+    the remote host or in the local run directory."""
+    monkeypatch.chdir(temp_dir)
+    if argv[0] == "job-output":
+        _setup_run_meta(temp_dir)
+    _write_config(temp_dir, workdir=workdir)
+    before = sorted(temp_dir.rglob("*"))
+
+    with (
+        patch("crewster.ssh.SSHManager.run_command", side_effect=lookup_error) as run,
+        patch("crewster.ssh.SSHManager.run_script") as run_script,
+        patch("crewster.sync.subprocess.run") as rsync,
+    ):
+        result = cli_runner.invoke(app, argv)
+
+    assert_error(result, f"Error: cannot resolve workdir {workdir!r}: ")
+    assert reason in result.stderr
+    assert result.stdout == ""
+    assert run.call_count <= 1
+    run_script.assert_not_called()
+    rsync.assert_not_called()
+    assert sorted(temp_dir.rglob("*")) == before
+
+
+@pytest.mark.parametrize(
+    "argv", [["sync"], ["exec", "hostname"], ["submit", "hostname"]], ids=" ".join
+)
+def test_workdir_option_is_resolved_like_the_config_value(
+    cli_runner: CliRunner,
+    temp_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    argv: list[str],
+) -> None:
+    monkeypatch.chdir(temp_dir)
+    _write_config(temp_dir)
+    with patch(
+        "crewster.ssh.SSHManager.run_command",
+        side_effect=make_ssh_failure("", cmd="printenv WORK"),
+    ) as run:
+        result = cli_runner.invoke(app, [*argv, "--workdir", "${WORK}/proj"])
+    assert_error(result, "Error: cannot resolve workdir '${WORK}/proj': WORK is not")
+    run.assert_called_once_with("printenv", ["WORK"])
+
+
+@pytest.mark.parametrize(
+    "argv", [["sync"], ["exec", "hostname"], ["submit", "hostname"]], ids=" ".join
+)
+def test_empty_workdir_option_does_not_fall_back_to_the_config(
+    cli_runner: CliRunner,
+    temp_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    argv: list[str],
+) -> None:
+    """As from ``--workdir "$DEST"`` with ``DEST`` unset."""
+    monkeypatch.chdir(temp_dir)
+    _write_config(temp_dir)
+    with patch("crewster.ssh.subprocess.run") as run:
+        result = cli_runner.invoke(app, [*argv, "--workdir", ""])
+    assert_error(result, "Error: cannot resolve workdir '': it is empty")
+    run.assert_not_called()
+
+
+def test_variable_in_workdir_names_one_directory(temp_dir: Path) -> None:
+    """``sync``, ``exec``, ``submit`` and ``job-output`` agree on the directory
+    that a ``workdir`` with a variable names
+    (https://github.com/ultimatile/crewster/issues/75). The scripts in
+    ``fake_cluster`` run the remote side here, with ``USER=alice``."""
+    root = temp_dir.resolve()
+    scratch = root / "scratch"
+    project = root / "proj"
+    (project / "sub").mkdir(parents=True)
+    (project / "sub" / "data.txt").touch()
+    _write_config(project, workdir=f"{scratch}/${{USER}}/myproj")
+    job_dir = str(scratch / "alice" / "myproj" / "sub")
+
+    def crewster(*args: str) -> str:
+        proc = _run_process(
+            project / "sub", *args, path=str(FAKE_CLUSTER), capture_output=True
+        )
+        assert proc.returncode == 0, proc.stderr
+        return proc.stdout
+
+    crewster("sync", "--push")
+    command = "pwd; ls"
+    assert crewster("exec", command).splitlines() == [job_dir, "data.txt"]
+    assert "Job ID: 77" in crewster("submit", command)
+    assert crewster("job-output", "77").splitlines() == [job_dir, "data.txt"]
+    # In particular, no directory is literally named ${USER}.
+    assert [p.name for p in scratch.iterdir()] == ["alice"]

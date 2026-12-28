@@ -73,9 +73,9 @@ def _validate_arg(arg: str, *, allow_space: bool = False) -> None:
 
 
 # Values rendered into a double-quoted shell context — ``export KEY="<value>"``
-# in the job script and ``cd "<job_workdir>"`` — must still permit remote
-# parameter expansion (``${USER}``, ``${SLURM_CPUS_PER_TASK}``) yet admit no
-# path to command execution. Inside double quotes the only execution vectors
+# in the job and exec scripts — must still permit remote parameter expansion
+# (``${USER}``, ``${SLURM_CPUS_PER_TASK}``) yet admit no path to command
+# execution. Inside double quotes the only execution vectors
 # are command substitution (``$(`` / backtick), arithmetic expansion (``$((``),
 # prompt re-expansion (``${x@P}``), and indirect expansion (``${!x}``); bash
 # does NOT re-scan the result of a parameter expansion, so a value that merely
@@ -95,6 +95,12 @@ _SAFE_VAR_REF = re.compile(
 _DQ_FORBIDDEN = set('$`"\\\n\x00')
 
 
+def _dq_forbidden_chars(value: str) -> set[str]:
+    """Return the ``_DQ_FORBIDDEN`` characters in ``value``, leaving out its
+    simple ``$VAR`` / ``${VAR}`` references."""
+    return _DQ_FORBIDDEN & set(_SAFE_VAR_REF.sub("", value))
+
+
 def _validate_dq_shell_value(value: str, label: str = "value") -> None:
     """Reject a double-quoted-context value that could execute a command.
 
@@ -103,11 +109,9 @@ def _validate_dq_shell_value(value: str, label: str = "value") -> None:
     rather than a blocklist of ``$(`` / backtick.
 
     The error shows ``label`` and the unsafe characters, not the whole value,
-    because the value can be a credential. A caller whose value is safe to print
-    puts it in ``label``.
+    because the value can be a credential.
     """
-    residual = _SAFE_VAR_REF.sub("", value)
-    if bad := _DQ_FORBIDDEN & set(residual):
+    if bad := _dq_forbidden_chars(value):
         raise ValueError(
             f"Unsafe characters in {label} (rendered in a double-quoted shell "
             f"context): {''.join(sorted(bad))!r}"
@@ -281,7 +285,12 @@ def build_setup_commands(setup: list[SetupItem], target: SetupTarget) -> list[st
 
 
 class ClusterConfig(BaseModel):
-    """Cluster connection configuration"""
+    """Cluster connection configuration.
+
+    ``workdir`` can start with ``~`` and can contain ``$NAME`` / ``${NAME}``
+    references. Their values come from the environment of commands run over SSH
+    on the cluster, and an unset or empty one is an error.
+    """
 
     model_config = ConfigDict(extra="forbid")
 

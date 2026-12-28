@@ -33,9 +33,10 @@ class TestEndToEndWorkflow:
         # Init first
         cli_runner.invoke(app, ["init"])
 
-        # Sync with mocked rsync
+        # Sync with mocked ssh and rsync. The output is the value of the ${USER}
+        # in the template's workdir.
         with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+            mock_run.return_value = MagicMock(returncode=0, stdout="alice\n", stderr="")
             result = cli_runner.invoke(app, ["sync"])
             assert result.exit_code == 0
             assert "Sync completed" in result.stdout

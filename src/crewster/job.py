@@ -1,11 +1,12 @@
 """Job management for HPC schedulers"""
 
 import re
+from functools import cached_property
 from pathlib import Path
 
 from jinja2 import Template
 
-from .config import HpcConfig, _validate_dq_shell_value
+from .config import HpcConfig
 from .run import RunConfig
 from .scheduler import (
     JobDetail,
@@ -15,19 +16,7 @@ from .scheduler import (
     get_scheduler,
 )
 from .ssh import CommandResult, SSHError, SSHManager
-
-
-def _resolve_home_path(ssh_manager, path: str) -> str:
-    """Resolve ~ to actual home directory path via SSH"""
-    if path.startswith("~/") or path == "~":
-        result = ssh_manager.run_command("printenv", ["HOME"])
-        home_dir = result.stdout.strip()
-        if path == "~":
-            return home_dir
-        else:
-            return path.replace("~", home_dir, 1)
-    return path
-
+from .workdir import cd_command, resolve_workdir
 
 JOB_TEMPLATE = """#!/bin/bash
 {% for directive in directives %}
@@ -40,7 +29,7 @@ JOB_TEMPLATE = """#!/bin/bash
 {{ directive }}
 {% endfor %}
 
-cd "{{ job_workdir }}" || exit 1
+{{ cd_job_workdir }} || exit 1
 
 {% for cmd in setup_commands %}
 {{ cmd }}
@@ -120,6 +109,12 @@ class JobManager:
         self.config = config
         self.scheduler = get_scheduler(config.cluster.scheduler)
 
+    @cached_property
+    def workdir(self) -> str:
+        """The resolved remote workdir. See ``resolve_workdir`` for
+        what it raises."""
+        return resolve_workdir(self.ssh_manager, self.config.cluster.workdir)
+
     def _get_submit_options(self) -> list[str]:
         """Get submit command options from config."""
         return (
@@ -157,15 +152,10 @@ class JobManager:
     def _render_job_script(self, run: RunConfig, cwd_relative: Path = Path(".")) -> str:
         """Render job script from template"""
         template = Template(JOB_TEMPLATE)
-        workdir = _resolve_home_path(self.ssh_manager, self.config.cluster.workdir)
+        workdir = self.workdir
+        # cwd_relative is a local directory name and can hold any character; sync
+        # copies it literally, so the job's `cd` must take it literally too.
         job_workdir = str(Path(workdir) / cwd_relative)
-        # job_workdir is rendered into `cd "<job_workdir>"` and undergoes remote
-        # ${USER}-style expansion. It combines three attacker-influenceable
-        # sources — cluster.workdir, the --workdir CLI override, and the local
-        # cwd_relative path — so validate the final combined string here. A
-        # ClusterConfig field validator alone would miss the override (assigned
-        # directly onto the model) and the cwd_relative component.
-        _validate_dq_shell_value(job_workdir, label=f"job workdir {job_workdir!r}")
         run_dir = f"{workdir}/.crewster/runs/{run.run_id}"
         options = (
             self.config.pjm.options
@@ -183,7 +173,7 @@ class JobManager:
             output_directives=self.scheduler.output_directives(run_dir),
             scheduler=self.scheduler,
             workdir=workdir,
-            job_workdir=job_workdir,
+            cd_job_workdir=cd_command(job_workdir),
             setup_commands=setup_commands,
             cmd=body,
         )
@@ -192,7 +182,7 @@ class JobManager:
         """Submit run and return job ID"""
         script = self._render_job_script(run, cwd_relative=cwd_relative)
 
-        workdir = _resolve_home_path(self.ssh_manager, self.config.cluster.workdir)
+        workdir = self.workdir
         run_dir = f"{workdir}/.crewster/runs/{run.run_id}"
         self.ssh_manager.run_command("mkdir", ["-p", run_dir])
 
@@ -215,11 +205,7 @@ class JobManager:
         disambiguate via ``%j`` substitution in the output directive.
         """
         template = Template(JOB_TEMPLATE)
-        workdir = _resolve_home_path(self.ssh_manager, self.config.cluster.workdir)
-        # Validated for the same reason as in _render_job_script: workdir is
-        # rendered into `cd "<workdir>"`. This legacy path has no cwd_relative
-        # component, so the resolved workdir is the full job working directory.
-        _validate_dq_shell_value(workdir, label=f"job workdir {workdir!r}")
+        workdir = self.workdir
         run_dir = f"{workdir}/.crewster/runs/job"
         options = (
             self.config.pjm.options
@@ -238,7 +224,7 @@ class JobManager:
             output_directives=self.scheduler.output_directives(run_dir),
             scheduler=self.scheduler,
             workdir=workdir,
-            job_workdir=workdir,
+            cd_job_workdir=cd_command(workdir),
             setup_commands=setup_commands,
             cmd=body,
         )
@@ -276,6 +262,7 @@ class JobManager:
                 raise JobIdRejectedError(
                     f"scheduler rejected the job id: {stderr.strip()}",
                     stderr=e.stderr,
+                    returncode=e.returncode,
                 ) from e
             raise
 
@@ -344,7 +331,7 @@ class JobManager:
     def get_job_output(self, run_id: str, job_id: str, error: bool = False) -> str:
         """Get job output file contents"""
 
-        workdir = _resolve_home_path(self.ssh_manager, self.config.cluster.workdir)
+        workdir = self.workdir
         run_dir = f"{workdir}/.crewster/runs/{run_id}"
         output_path = self.scheduler.output_path(run_dir, job_id, error=error)
 
@@ -387,7 +374,7 @@ class JobManager:
             print(self.get_job_output(run_id, job_id, error=error), end="")
             return 0
 
-        workdir = _resolve_home_path(self.ssh_manager, self.config.cluster.workdir)
+        workdir = self.workdir
         run_dir = f"{workdir}/.crewster/runs/{run_id}"
         output_path = self.scheduler.output_path(run_dir, job_id, error=error)
         return self.ssh_manager.run_streaming("tail", ["-F", output_path])

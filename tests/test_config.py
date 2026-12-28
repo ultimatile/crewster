@@ -51,8 +51,8 @@ def _setup_error(config: EnvConfig, target: SetupTarget) -> str:
 
 
 class TestDqShellValueValidator:
-    """The shared validator guarding double-quoted shell contexts
-    (`export KEY="..."`, `cd "..."`)."""
+    """The validator guarding double-quoted shell contexts
+    (`export KEY="..."`)."""
 
     @pytest.mark.parametrize(
         "value",

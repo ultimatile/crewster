@@ -250,6 +250,33 @@ silently leave its setting at the default. The keys inside
 `[slurm.options]` and inside `setup` items (command keys and `export`
 tables) have no fixed set of names and are not checked this way.
 
+### Variables in `workdir`
+
+`workdir` and `--workdir` can start with `~` and can contain `$NAME` or
+`${NAME}` references, e.g. `workdir = "/scratch/${USER}/proj"`. crewster reads
+their values on the cluster, and every command that uses `workdir` gets the same
+path. Put a `--workdir` value that has a `~` or a reference in single quotes, or
+your local shell expands it first.
+
+The values come from the environment of commands run over SSH, which is usually
+not a login shell. A variable that your site sets only for login shells is
+therefore unset there. `ssh <host> printenv NAME` shows what crewster sees.
+
+These are errors, and the command stops before it changes anything:
+
+- an empty `workdir` or `--workdir`, and a variable that is unset or empty
+- a value that contains anything other than ASCII letters, digits and
+  `_@+=:,./-`
+- any other `$` form in `workdir`, such as `$(...)` or `${VAR:-default}`, and a
+  backtick, `"`, backslash, newline or NUL
+- any other leading `~` form in `workdir`, such as `~user/proj`
+- a resulting path that starts with `-` or `:`
+
+crewster accepts other characters in the text that you write in `workdir` itself,
+but a shell, rsync or the scheduler can interpret some of them, and then the
+commands use different directories or run part of the path as a command. So use
+only the characters listed above for values there too.
+
 ### Environment Setup
 
 `setup` is a single ordered list of items. Each item is a table with one

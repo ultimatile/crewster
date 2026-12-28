@@ -2,10 +2,12 @@
 
 import subprocess
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 from .config import HpcConfig
 from .ssh import COMMAND_ERRORS, SSHError, SSHManager
+from .workdir import resolve_workdir
 
 
 @dataclass
@@ -23,6 +25,12 @@ class SyncManager:
     def __init__(self, ssh_manager: SSHManager, config: HpcConfig):
         self.ssh_manager = ssh_manager
         self.config = config
+
+    @cached_property
+    def workdir(self) -> str:
+        """The resolved remote workdir. See ``resolve_workdir`` for
+        what it raises."""
+        return resolve_workdir(self.ssh_manager, self.config.cluster.workdir)
 
     def get_git_commit(self, path: Path, short: bool = False) -> str | None:
         """Get current git commit hash"""
@@ -111,7 +119,7 @@ class SyncManager:
             for pattern in extra_excludes:
                 cmd.extend(["--exclude", pattern])
 
-        remote = f"{self.config.cluster.host}:{self._resolve_remote_workdir()}"
+        remote = f"{self.config.cluster.host}:{self.workdir}"
         local = str(local_path) + "/"
 
         if reverse:
@@ -141,19 +149,12 @@ class SyncManager:
                     targets.append(parts[1])
         return targets
 
-    def _resolve_remote_workdir(self) -> str:
-        """Resolve remote workdir, expanding ~ to actual home path"""
-        workdir = self.config.cluster.workdir
-        if workdir.startswith("~/") or workdir == "~":
-            result = self.ssh_manager.run_command("printenv", ["HOME"])
-            home_dir = result.stdout.strip()
-            workdir = workdir.replace("~", home_dir, 1) if workdir != "~" else home_dir
-        return workdir
-
     def remote_dir_exists(self) -> bool:
         """Check if remote workdir exists"""
+        # Outside the try: a workdir that cannot be resolved is an error, not a
+        # missing directory.
+        workdir = self.workdir
         try:
-            workdir = self._resolve_remote_workdir()
             self.ssh_manager.run_command("test", ["-d", workdir])
             return True
         except (SSHError, *COMMAND_ERRORS):
@@ -161,8 +162,7 @@ class SyncManager:
 
     def ensure_remote_dir(self) -> None:
         """Create remote workdir if it does not exist"""
-        workdir = self._resolve_remote_workdir()
-        self.ssh_manager.run_command("mkdir", ["-p", workdir])
+        self.ssh_manager.run_command("mkdir", ["-p", self.workdir])
 
     def sync_push(
         self, local_path: Path, dry_run: bool = True, use_checksum: bool = True

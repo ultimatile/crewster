@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stand-in for sbatch: run the job script at once, as job 77.
+for script; do :; done
+output=$(sed -n -e 's/%j/77/' -e 's/^#SBATCH --output=//p' "$script")
+bash "$script" >"$output"
+echo 77

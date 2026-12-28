@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stand-in for an rsync push that takes the remote path literally: copy the
+# second-to-last argument to the directory named by the last one.
+while [ $# -gt 2 ]; do shift; done
+cp -R "$1." "${2#*:}"
