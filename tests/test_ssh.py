@@ -1,5 +1,6 @@
 """SSH manager tests"""
 
+from collections.abc import Callable
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -226,6 +227,31 @@ class TestSSHManagerRunScript:
         with patch("subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(returncode=42)
             assert manager.run_script("exit 42") == 42
+
+
+class TestSSHManagerTerminal:
+    @pytest.mark.parametrize(
+        ("call", "disabled"),
+        [
+            pytest.param(
+                lambda m: m.run_command("cat", input_text="x"), True, id="input"
+            ),
+            pytest.param(
+                lambda m: m.run_command("cat", input_text=""), True, id="empty-input"
+            ),
+            pytest.param(lambda m: m.run_script("x"), True, id="script"),
+            pytest.param(lambda m: m.run_command("cat"), False, id="no-input"),
+            pytest.param(lambda m: m.run_streaming("cat"), False, id="streaming"),
+        ],
+    )
+    def test_terminal_is_disabled_only_for_commands_with_input(
+        self, call: Callable[[SSHManager], object], disabled: bool
+    ) -> None:
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0)
+            call(SSHManager(host="myhpc"))
+        *options, _host, _command = mock_run.call_args.args[0]
+        assert ("-T" in options) is disabled
 
 
 class TestSSHManagerControlMaster:

@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import typer
 from cli_assertions import assert_error, assert_no_traceback
+from cluster_fixtures import FAKE_CLUSTER
 from config_fixtures import CLUSTER_FIELDS, CLUSTER_TOML, EXTRA_KEY_MESSAGE
 from rejection_fixtures import (
     PJSTAT_ID_REJECTION_STDERR,
@@ -24,9 +25,6 @@ from crewster.config import ClusterConfig, EnvConfig, HpcConfig
 from crewster.job import JobStatus
 from crewster.main import app
 from crewster.ssh import SSHError
-
-# Executables that stand in for ssh, rsync and sbatch.
-FAKE_CLUSTER = Path(__file__).parent / "fake_cluster"
 
 
 def test_help(cli_runner):
