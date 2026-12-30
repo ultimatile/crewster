@@ -683,8 +683,7 @@ class TestJobScriptWrite:
         os.umask(previous)
 
     @pytest.fixture
-    def failing_cat(self, manager: JobManager, monkeypatch: pytest.MonkeyPatch) -> None:
-        # After ``manager``, which puts the stand-in cluster first in PATH.
+    def failing_cat(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("PATH", str(FAILING_CAT), prepend=os.pathsep)
 
     def test_script_arrives_unchanged(
