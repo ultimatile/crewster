@@ -1,13 +1,25 @@
 """SSH manager tests"""
 
 from collections.abc import Callable
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, _Call, patch
 
 import pytest
 from command_error_fixtures import COMMAND_ERROR_CASES
 from rejection_fixtures import SACCT_ID_REJECTION_STDERR
 
 from crewster.ssh import SSHError, SSHManager
+
+
+def _recorded_run(
+    call: Callable[[SSHManager], object], *, use_control_master: bool = True
+) -> _Call:
+    """Return the ``subprocess.run`` call that ``call`` makes. The patched
+    ``subprocess.run`` reports success with empty output."""
+    manager = SSHManager(host="myhpc", use_control_master=use_control_master)
+    with patch("subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        call(manager)
+    return mock_run.call_args
 
 
 class TestSSHManagerInit:
@@ -74,12 +86,8 @@ class TestSSHManagerRunCommand:
             assert result.stdout == "output"
 
     def test_run_command_with_quiet_option(self):
-        manager = SSHManager(host="myhpc")
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
-            manager.run_command("echo", ["hello"])
-            call_args = mock_run.call_args[0][0]
-            assert "-q" in call_args
+        recorded = _recorded_run(lambda m: m.run_command("echo", ["hello"]))
+        assert "-q" in recorded.args[0]
 
     def test_run_command_failure_raises(self):
         manager = SSHManager(host="myhpc")
@@ -205,22 +213,14 @@ class TestSSHManagerRunCommand:
 
 class TestSSHManagerRunScript:
     def test_run_script_uses_bash_stdin(self):
-        manager = SSHManager(host="myhpc")
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0)
-            manager.run_script("echo hello")
-            call_args = mock_run.call_args
-            assert call_args[0][0][-1] == "bash -s"
-            assert call_args[1]["input"] == "echo hello"
-            assert call_args[1]["text"] is True
+        recorded = _recorded_run(lambda m: m.run_script("echo hello"))
+        assert recorded.args[0][-1] == "bash -s"
+        assert recorded.kwargs["input"] == "echo hello"
+        assert recorded.kwargs["text"] is True
 
     def test_run_script_does_not_capture_output(self):
-        manager = SSHManager(host="myhpc")
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0)
-            manager.run_script("echo hello")
-            call_kwargs = mock_run.call_args[1]
-            assert "capture_output" not in call_kwargs
+        recorded = _recorded_run(lambda m: m.run_script("echo hello"))
+        assert "capture_output" not in recorded.kwargs
 
     def test_run_script_returns_exit_code(self):
         manager = SSHManager(host="myhpc")
@@ -247,33 +247,26 @@ class TestSSHManagerTerminal:
     def test_terminal_is_disabled_only_for_commands_with_input(
         self, call: Callable[[SSHManager], object], disabled: bool
     ) -> None:
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0)
-            call(SSHManager(host="myhpc"))
-        *options, _host, _command = mock_run.call_args.args[0]
+        *options, _host, _command = _recorded_run(call).args[0]
         assert ("-T" in options) is disabled
 
 
 class TestSSHManagerControlMaster:
     def test_control_master_options_included(self):
-        manager = SSHManager(host="myhpc", use_control_master=True)
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
-            manager.run_command("echo", ["hello"])
-            call_args = mock_run.call_args[0][0]
-            args_str = " ".join(call_args)
-            assert "ControlMaster" in args_str
-            assert "ControlPath" in args_str
+        recorded = _recorded_run(
+            lambda m: m.run_command("echo", ["hello"]), use_control_master=True
+        )
+        args_str = " ".join(recorded.args[0])
+        assert "ControlMaster" in args_str
+        assert "ControlPath" in args_str
 
 
 class TestSSHManagerRunStreaming:
     def test_run_streaming_does_not_capture_output(self):
-        manager = SSHManager(host="myhpc")
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0)
-            manager.run_streaming("tail", ["-F", "/some/file"])
-            call_kwargs = mock_run.call_args[1]
-            assert "capture_output" not in call_kwargs
+        recorded = _recorded_run(
+            lambda m: m.run_streaming("tail", ["-F", "/some/file"])
+        )
+        assert "capture_output" not in recorded.kwargs
 
     def test_run_streaming_returns_exit_code(self):
         manager = SSHManager(host="myhpc")
@@ -287,37 +280,28 @@ class TestSSHManagerRunStreaming:
             manager.run_streaming("tail; rm -rf /", ["-F", "/path"])
 
     def test_run_streaming_quotes_args(self):
-        manager = SSHManager(host="myhpc")
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0)
-            manager.run_streaming("tail", ["-F", "/path with space/file"])
-            remote_cmd = mock_run.call_args[0][0][-1]
-            assert "'/path with space/file'" in remote_cmd
+        recorded = _recorded_run(
+            lambda m: m.run_streaming("tail", ["-F", "/path with space/file"])
+        )
+        assert "'/path with space/file'" in recorded.args[0][-1]
 
     def test_run_streaming_includes_control_master(self):
-        manager = SSHManager(host="myhpc", use_control_master=True)
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0)
-            manager.run_streaming("tail", ["-F", "/path"])
-            args_str = " ".join(mock_run.call_args[0][0])
-            assert "ControlMaster" in args_str
-            assert "ControlPath" in args_str
+        recorded = _recorded_run(
+            lambda m: m.run_streaming("tail", ["-F", "/path"]), use_control_master=True
+        )
+        args_str = " ".join(recorded.args[0])
+        assert "ControlMaster" in args_str
+        assert "ControlPath" in args_str
 
     def test_run_streaming_builds_tail_command(self):
-        manager = SSHManager(host="myhpc")
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0)
-            manager.run_streaming("tail", ["-F", "/path/file"])
-            remote_cmd = mock_run.call_args[0][0][-1]
-            assert remote_cmd == "tail -F /path/file"
+        recorded = _recorded_run(
+            lambda m: m.run_streaming("tail", ["-F", "/path/file"])
+        )
+        assert recorded.args[0][-1] == "tail -F /path/file"
 
     def test_run_streaming_no_args(self):
-        manager = SSHManager(host="myhpc")
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0)
-            manager.run_streaming("hostname")
-            remote_cmd = mock_run.call_args[0][0][-1]
-            assert remote_cmd == "hostname"
+        recorded = _recorded_run(lambda m: m.run_streaming("hostname"))
+        assert recorded.args[0][-1] == "hostname"
 
     def test_run_streaming_returns_130_on_keyboard_interrupt(self):
         """Ctrl-C during streaming: subprocess.run re-raises KeyboardInterrupt;
