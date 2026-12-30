@@ -1603,6 +1603,13 @@ def home(temp_dir, monkeypatch) -> Path:
     return path
 
 
+def _enter_project(monkeypatch, project: Path, pull_dir: str) -> None:
+    """Make ``project`` the current directory, with a config file that sets
+    ``sync.pull_dir``."""
+    _write_config(project, f'[sync]\npull_dir = "{pull_dir}"\n')
+    monkeypatch.chdir(project)
+
+
 def _refused_root(root: Path, origin: str) -> str:
     return (
         f"Error: refusing to sync {root}: it is or contains your home directory. "
@@ -1713,16 +1720,14 @@ def test_sync_refuses_home_as_pull_dir(cli_runner, temp_dir, home, monkeypatch, 
     """A two-way sync does not push first"""
     project = temp_dir / "project"
     project.mkdir()
-    _write_config(project, '[sync]\npull_dir = "~"\n')
-    monkeypatch.chdir(project)
+    _enter_project(monkeypatch, project, pull_dir="~")
     _assert_sync_stops_before_remote(cli_runner, args, _refused_pull_dir(home))
 
 
 def test_sync_pull_dir_with_unknown_user_stops_before_push(
     cli_runner, temp_dir, monkeypatch
 ):
-    _write_config(temp_dir, '[sync]\npull_dir = "~no_such_user_crewster_test/x"\n')
-    monkeypatch.chdir(temp_dir)
+    _enter_project(monkeypatch, temp_dir, pull_dir="~no_such_user_crewster_test/x")
     _assert_sync_stops_before_remote(
         cli_runner, [], "Cannot expand user in sync.pull_dir"
     )
@@ -1732,8 +1737,7 @@ def test_sync_pull_dir_with_unknown_user_stops_before_push(
 def test_sync_push_ignores_pull_dir(cli_runner, temp_dir, home, monkeypatch, pull_dir):
     project = home / "project"
     project.mkdir()
-    _write_config(project, f'[sync]\npull_dir = "{pull_dir}"\n')
-    monkeypatch.chdir(project)
+    _enter_project(monkeypatch, project, pull_dir=pull_dir)
     result, call_args = _sync_rsync_args(cli_runner, ["sync", "--push"])
     assert result.exit_code == 0
     assert f"{project}/" in call_args
@@ -1746,8 +1750,7 @@ def test_sync_pull_from_home_root_into_new_pull_dir(
     """Such a pull neither reads nor writes the project root, so it goes on; the
     destination does not exist yet"""
     pull_dir = temp_dir.resolve() / "results"
-    _write_config(home, f'[sync]\npull_dir = "{pull_dir}"\n')
-    monkeypatch.chdir(home)
+    _enter_project(monkeypatch, home, pull_dir=str(pull_dir))
     result, call_args = _sync_rsync_args(cli_runner, ["sync", "--pull", *dry_run])
     assert result.exit_code == 0
     assert call_args[-1] == f"{pull_dir}/"
@@ -1760,8 +1763,7 @@ def test_sync_home_root_is_refused_with_separate_pull_dir(
 ):
     """The push of a two-way sync still reads the project root"""
     pull_dir = temp_dir / "results"
-    _write_config(home, f'[sync]\npull_dir = "{pull_dir}"\n')
-    monkeypatch.chdir(home)
+    _enter_project(monkeypatch, home, pull_dir=str(pull_dir))
     _assert_sync_stops_before_remote(
         cli_runner, [], _refused_root(home, "it holds the config file")
     )

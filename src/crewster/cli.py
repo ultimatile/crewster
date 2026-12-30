@@ -184,7 +184,7 @@ def _reaches_home(directory: Path) -> bool:
 
     Comparing path text would miss a directory that ``Path.resolve`` leaves
     under another name, such as other letter case on a case-insensitive file
-    system, or ``/System/Volumes/Data`` for ``/`` on macOS.
+    system, or ``/System/Volumes/Data/Users`` for ``/Users`` on macOS.
     """
     home = Path.home().resolve()
 
