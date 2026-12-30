@@ -313,7 +313,7 @@ class TestSSHManagerControlDirectory:
 
     @pytest.mark.parametrize("exit_code", [0, 3])
     def test_directory_is_removed_when_the_process_exits(self, exit_code: int) -> None:
-        # Reading ``_control_path`` raises unless the directory exists.
+        # Reading ``_control_path`` creates the directory.
         script = (
             "import sys; from crewster.ssh import SSHManager; "
             "manager = SSHManager('myhpc'); print(manager._control_path); "
@@ -352,11 +352,14 @@ class TestSSHManagerControlDirectory:
         _control_path(manager)
         assert target.stat().st_mtime == 0
 
-    def test_missing_directory_is_an_error(self) -> None:
+    def test_missing_directory_is_replaced_under_a_new_name(self) -> None:
         manager = SSHManager(host="myhpc")
-        _control_path(manager).parent.rmdir()
-        with pytest.raises(FileNotFoundError):
-            _control_path(manager)
+        missing = _control_path(manager).parent
+        missing.rmdir()
+        replacement = _control_path(manager).parent
+        assert replacement != missing
+        assert replacement.is_dir()
+        assert _control_path(manager).parent == replacement
 
     @pytest.mark.skipif(os.geteuid() == 0, reason="root may use any directory")
     def test_directory_of_another_user_is_an_error(self) -> None:
@@ -367,14 +370,17 @@ class TestSSHManagerControlDirectory:
         with pytest.raises(PermissionError):
             _control_path(manager)
 
-    def test_failed_creation_is_reported_like_a_failed_start(self) -> None:
+    @pytest.mark.parametrize("error", [PermissionError, FileNotFoundError])
+    def test_failed_creation_is_reported_like_a_failed_start(
+        self, error: type[OSError]
+    ) -> None:
         manager = SSHManager(host="myhpc")
         with (
-            patch("tempfile.mkdtemp", side_effect=PermissionError("/tmp")),
+            patch("tempfile.mkdtemp", side_effect=error("/tmp")),
             patch("subprocess.run") as mock_run,
         ):
             assert manager.test_connection() is False
-            with pytest.raises(PermissionError):
+            with pytest.raises(error):
                 manager.run_command("true")
         mock_run.assert_not_called()
 

@@ -88,15 +88,20 @@ class SSHManager:
     def _control_path(self) -> str:
         """Path of the control socket. Read it anew for each command.
 
-        Raises OSError when the directory cannot be created, is gone, or
-        belongs to another user. Root may use any user's directory.
+        A directory that is gone is replaced by one with a new name. Raises
+        OSError when the directory cannot be created or belongs to another
+        user. Root may use any user's directory.
         """
         # Temporary-file cleaners delete empty directories that have not changed
         # for days, which can happen while ``wait`` cannot reach the host. The
         # explicit times matter: only the owner and root may set them, while
         # anyone with write access may set the current time.
         now = time.time()
-        os.utime(self._control_dir, (now, now), follow_symlinks=False)
+        directory = self._control_dir
+        try:
+            os.utime(directory, (now, now), follow_symlinks=False)
+        except FileNotFoundError:
+            del self._control_dir  # the next read creates a new one
         return f"{self._control_dir}/ssh"
 
     def _validate_target_component(self, label: str, value: str) -> None:
