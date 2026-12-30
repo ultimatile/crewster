@@ -180,7 +180,8 @@ def _expand_user_path(path: Path, label: str) -> Path:
 
 def _reaches_home(directory: Path) -> bool:
     """Whether the home directory is ``directory`` itself, or is found below it
-    by following the last parts of the home directory's own path.
+    by following the last parts of the home directory's own path without passing
+    through a symlink.
 
     Comparing path text would miss a directory that ``Path.resolve`` leaves
     under another name, such as other letter case on a case-insensitive file
