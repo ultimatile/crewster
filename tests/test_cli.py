@@ -2135,30 +2135,3 @@ def test_variable_in_workdir_names_one_directory(temp_dir: Path) -> None:
     assert crewster("job-output", "77").splitlines() == [job_dir, "data.txt"]
     # In particular, no directory is literally named ${USER}.
     assert [p.name for p in scratch.iterdir()] == ["alice"]
-
-
-@pytest.mark.parametrize("exit_code", [0, 3])
-def test_control_directory_is_gone_after_the_command(
-    temp_dir: Path, exit_code: int
-) -> None:
-    """The directory of the ssh control socket exists while ``ssh`` runs, and
-    not after ``crewster`` has exited."""
-    _write_config(temp_dir)
-    bin_dir = temp_dir / "bin"
-    bin_dir.mkdir()
-    seen = temp_dir / "seen"
-    ssh = bin_dir / "ssh"
-    ssh.write_text(
-        "#!/bin/sh\n"
-        'for arg; do case "$arg" in ControlPath=*)\n'
-        f'    ls -d "$(dirname "${{arg#ControlPath=}}")" >> "{seen}"\n'
-        "esac; done\n"
-        f"exit {exit_code}\n"
-    )
-    ssh.chmod(0o755)
-    proc = _run_process(
-        temp_dir, "exec", "true", path=str(bin_dir), capture_output=True
-    )
-    assert proc.returncode == exit_code, proc.stderr
-    [directory] = seen.read_text().splitlines()
-    assert not Path(directory).exists()

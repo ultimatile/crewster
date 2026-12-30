@@ -130,14 +130,9 @@ class TestBuildRsyncControlMaster:
     ) -> None:
         ssh = SSHManager(host="myhpc")
         manager = SyncManager(ssh_manager=ssh, config=sample_config)
-        rsync_command = manager._build_rsync_command(temp_dir, dry_run=True)
-        ssh_options = rsync_command[rsync_command.index("-e") + 1].split()
-        [control_path] = [
-            arg
-            for arg in ssh._build_ssh_command("true")
-            if arg.startswith("ControlPath=")
-        ]
-        assert control_path in ssh_options
+        rsync_args = " ".join(manager._build_rsync_command(temp_dir, dry_run=True))
+        shared = set(rsync_args.split()) & set(ssh._build_ssh_command("true"))
+        assert any(arg.startswith("ControlPath=/") for arg in shared)
 
     @pytest.mark.parametrize("enabled", [True, False])
     def test_rsync_creates_control_directory_only_for_connection_sharing(

@@ -3,6 +3,8 @@
 import gc
 import os
 import stat
+import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable
@@ -294,6 +296,13 @@ class TestSSHManagerControlDirectory:
         short, long = SSHManager(host="h"), SSHManager(host="h" * 200)
         assert len(str(_control_path(short))) == len(str(_control_path(long)))
 
+    def test_path_does_not_depend_on_the_default_temporary_directory(
+        self, monkeypatch: pytest.MonkeyPatch, temp_dir: Path
+    ) -> None:
+        monkeypatch.setattr(tempfile, "tempdir", str(temp_dir))
+        manager = SSHManager(host="myhpc")
+        assert not _control_path(manager).is_relative_to(temp_dir)
+
     def test_directory_is_removed_with_the_manager(self) -> None:
         manager = SSHManager(host="myhpc")
         path = _control_path(manager)
@@ -301,6 +310,20 @@ class TestSSHManagerControlDirectory:
         del manager
         gc.collect()
         assert not path.parent.exists()
+
+    @pytest.mark.parametrize("exit_code", [0, 3])
+    def test_directory_is_removed_when_the_process_exits(self, exit_code: int) -> None:
+        # Reading ``_control_path`` raises unless the directory exists.
+        script = (
+            "import sys; from crewster.ssh import SSHManager; "
+            "manager = SSHManager('myhpc'); print(manager._control_path); "
+            f"sys.exit({exit_code})"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, check=False
+        )
+        assert proc.returncode == exit_code, proc.stderr
+        assert not Path(proc.stdout.strip()).parent.exists()
 
     @pytest.mark.parametrize("enabled", [True, False])
     def test_directory_is_created_only_for_connection_sharing(
@@ -318,6 +341,16 @@ class TestSSHManagerControlDirectory:
         before = time.time()
         _control_path(manager)
         assert directory.stat().st_mtime >= before - 1
+
+    def test_refresh_does_not_follow_a_symlink(self, temp_dir: Path) -> None:
+        manager = SSHManager(host="myhpc")
+        manager._control_dir = str(temp_dir / "link")
+        target = temp_dir / "target"
+        target.mkdir()
+        os.utime(target, (0, 0))
+        Path(manager._control_dir).symlink_to(target)
+        _control_path(manager)
+        assert target.stat().st_mtime == 0
 
     def test_missing_directory_is_an_error(self) -> None:
         manager = SSHManager(host="myhpc")
