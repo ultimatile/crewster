@@ -187,7 +187,12 @@ class JobManager:
         self.ssh_manager.run_command("mkdir", ["-p", run_dir])
 
         script_path = f"{run_dir}/job.sh"
-        self.ssh_manager.run_command("tee", [script_path], input_text=script)
+        # The script can hold credentials in its export lines, and run_command
+        # puts the output of a failed command into the error. So this must be a
+        # command that does not print its input, unlike ``tee``.
+        self.ssh_manager.run_command(
+            "sh", ["-c", 'cat > "$1"', "sh", script_path], input_text=script
+        )
 
         cmd = self.scheduler.submit_cmd()
         submit_options = self._get_submit_options()

@@ -74,9 +74,15 @@ class SSHManager:
         if re.search(r"\s", value):
             raise ValueError(f"{label} must not contain whitespace")
 
-    def _build_ssh_command(self, cmd: str) -> list[str]:
+    def _build_ssh_command(self, cmd: str, has_input: bool = False) -> list[str]:
         """Build SSH command with options"""
         ssh_cmd = ["ssh", "-q"]
+
+        if has_input:
+            # With ``RequestTTY force`` in the user's ssh config, the remote
+            # terminal would echo the input into the output, and the command
+            # would never see the end of its input.
+            ssh_cmd.append("-T")
 
         if self.use_control_master:
             ssh_cmd.extend(
@@ -120,7 +126,7 @@ class SSHManager:
         Pipes script to 'bash -s' via SSH. Returns the process exit code.
         """
         result = subprocess.run(
-            self._build_ssh_command("bash -s"),
+            self._build_ssh_command("bash -s", has_input=True),
             input=script,
             text=True,
             check=False,
@@ -141,7 +147,7 @@ class SSHManager:
         command = " ".join(quoted_parts)
 
         result = subprocess.run(
-            self._build_ssh_command(command),
+            self._build_ssh_command(command, has_input=input_text is not None),
             capture_output=True,
             text=True,
             check=False,

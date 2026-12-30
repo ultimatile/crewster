@@ -1,11 +1,13 @@
 """Job manager tests"""
 
+import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from cluster_fixtures import FAKE_CLUSTER
 from rejection_fixtures import (
     PJSTAT_ID_REJECTION_STDERR,
     SACCT_ID_REJECTION_STDERR,
@@ -612,7 +614,7 @@ class TestJobManagerTemplate:
         assert [c.args for c in mock_ssh_manager.run_command.call_args_list] == [
             ("printenv", ["USER"]),
             ("mkdir", ["-p", run_dir]),
-            ("tee", [f"{run_dir}/job.sh"]),
+            ("sh", ["-c", 'cat > "$1"', "sh", f"{run_dir}/job.sh"]),
             ("sbatch", ["--parsable", f"{run_dir}/job.sh"]),
         ]
 
@@ -649,6 +651,46 @@ class TestJobManagerTemplate:
         # not leak into a PJM-rendered script.
         assert "--output=" not in script
         assert "--error=" not in script
+
+
+class TestJobScriptWrite:
+    """How ``submit_run`` writes the job script on the remote host, whose side
+    the scripts in ``fake_cluster`` run here."""
+
+    @pytest.fixture
+    def manager(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        sample_config: HpcConfig,
+        tmp_path: Path,
+    ) -> JobManager:
+        monkeypatch.setenv("PATH", str(FAKE_CLUSTER), prepend=os.pathsep)
+        sample_config.cluster.workdir = str(tmp_path / "my proj")
+        sample_config.env = EnvConfig(setup=[{"export": {"TOKEN": "s3ntinel"}}])
+        return JobManager(ssh_manager=SSHManager(host="myhpc"), config=sample_config)
+
+    @pytest.fixture
+    def script_path(self, manager: JobManager) -> Path:
+        return Path(manager.workdir) / ".crewster" / "runs" / "test_run" / "job.sh"
+
+    def test_script_arrives_unchanged(
+        self, manager: JobManager, script_path: Path
+    ) -> None:
+        cmd = ": 'é \"$HOME\" `date` \\n'\n"
+        assert manager.submit_run(_make_run(cmd)) == "77"
+        assert script_path.read_text() == _render_script(manager, cmd)
+
+    def test_failed_write_does_not_print_the_script(
+        self, manager: JobManager, script_path: Path
+    ) -> None:
+        """https://github.com/ultimatile/crewster/issues/71"""
+        assert "s3ntinel" in _render_script(manager)
+        script_path.mkdir(parents=True)  # so the script cannot be written there
+        with pytest.raises(SSHError) as excinfo:
+            manager.submit_run(_make_run())
+        assert excinfo.value.stderr is not None
+        assert str(script_path) in excinfo.value.stderr
+        assert "s3ntinel" not in str(excinfo.value)
 
 
 class TestJobManagerGetJobOutput:
