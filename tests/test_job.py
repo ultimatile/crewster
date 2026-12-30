@@ -1,13 +1,14 @@
 """Job manager tests"""
 
 import os
+import stat
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from cluster_fixtures import FAKE_CLUSTER
+from cluster_fixtures import FAILING_CAT, FAKE_CLUSTER
 from rejection_fixtures import (
     PJSTAT_ID_REJECTION_STDERR,
     SACCT_ID_REJECTION_STDERR,
@@ -611,10 +612,11 @@ class TestJobManagerTemplate:
         manager.submit_run(_make_run())
 
         run_dir = "/scratch/77/proj/.crewster/runs/test_run"
+        write_script = 'tmp=$(mktemp "$1.XXXXXX") && cat > "$tmp" && mv "$tmp" "$1"'
         assert [c.args for c in mock_ssh_manager.run_command.call_args_list] == [
             ("printenv", ["USER"]),
             ("mkdir", ["-p", run_dir]),
-            ("sh", ["-c", 'cat > "$1"', "sh", f"{run_dir}/job.sh"]),
+            ("sh", ["-c", write_script, "sh", f"{run_dir}/job.sh"]),
             ("sbatch", ["--parsable", f"{run_dir}/job.sh"]),
         ]
 
@@ -673,6 +675,18 @@ class TestJobScriptWrite:
     def script_path(self, manager: JobManager) -> Path:
         return Path(manager.workdir) / ".crewster" / "runs" / "test_run" / "job.sh"
 
+    @pytest.fixture
+    def umask_022(self) -> Iterator[None]:
+        """The umask that lets every user read new files."""
+        previous = os.umask(0o022)
+        yield
+        os.umask(previous)
+
+    @pytest.fixture
+    def failing_cat(self, manager: JobManager, monkeypatch: pytest.MonkeyPatch) -> None:
+        # After ``manager``, which puts the stand-in cluster first in PATH.
+        monkeypatch.setenv("PATH", str(FAILING_CAT), prepend=os.pathsep)
+
     def test_script_arrives_unchanged(
         self, manager: JobManager, script_path: Path
     ) -> None:
@@ -680,17 +694,48 @@ class TestJobScriptWrite:
         assert manager.submit_run(_make_run(cmd)) == "77"
         assert script_path.read_text() == _render_script(manager, cmd)
 
+    @pytest.mark.usefixtures("umask_022")
+    def test_only_the_owner_can_read_the_script(
+        self, manager: JobManager, script_path: Path
+    ) -> None:
+        """https://github.com/ultimatile/crewster/issues/83"""
+        manager.submit_run(_make_run())
+        assert stat.S_IMODE(script_path.stat().st_mode) == 0o600
+        # Nothing is left beside the script but the output of the job.
+        assert {p.name for p in script_path.parent.iterdir()} == {
+            "job.sh",
+            "job-77.out",
+        }
+
+    @pytest.mark.usefixtures("umask_022", "failing_cat")
+    def test_only_the_owner_can_read_the_file_before_the_script_is_in_it(
+        self, manager: JobManager
+    ) -> None:
+        with pytest.raises(SSHError, match="output mode 600"):
+            manager.submit_run(_make_run())
+
+    @pytest.mark.usefixtures("umask_022")
+    def test_existing_script_is_replaced(
+        self, manager: JobManager, script_path: Path
+    ) -> None:
+        script_path.parent.mkdir(parents=True)
+        script_path.write_text("old")
+        with script_path.open() as opened_before:
+            manager.submit_run(_make_run())
+            assert opened_before.read() == "old"
+        assert script_path.read_text() == _render_script(manager)
+        assert stat.S_IMODE(script_path.stat().st_mode) == 0o600
+
+    @pytest.mark.usefixtures("failing_cat")
     def test_failed_write_does_not_print_the_script(
         self, manager: JobManager, script_path: Path
     ) -> None:
         """https://github.com/ultimatile/crewster/issues/71"""
         assert "s3ntinel" in _render_script(manager)
-        script_path.mkdir(parents=True)  # so the script cannot be written there
-        with pytest.raises(SSHError) as excinfo:
+        with pytest.raises(SSHError, match="cat: write error") as excinfo:
             manager.submit_run(_make_run())
-        assert excinfo.value.stderr is not None
-        assert str(script_path) in excinfo.value.stderr
         assert "s3ntinel" not in str(excinfo.value)
+        assert not script_path.exists()
 
 
 class TestJobManagerGetJobOutput:

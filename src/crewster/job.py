@@ -187,11 +187,14 @@ class JobManager:
         self.ssh_manager.run_command("mkdir", ["-p", run_dir])
 
         script_path = f"{run_dir}/job.sh"
-        # The script can hold credentials in its export lines, and run_command
-        # puts the output of a failed command into the error. So this must be a
-        # command that does not print its input, unlike ``tee``.
+        # The script can hold credentials in its export lines. run_command puts the
+        # output of a failed command into the error, so this must be a command
+        # that does not print its input, unlike ``tee``. And only the owner may
+        # read the file: mktemp creates it that way, while a umask has no effect
+        # in a directory with a default ACL.
+        write_script = 'tmp=$(mktemp "$1.XXXXXX") && cat > "$tmp" && mv "$tmp" "$1"'
         self.ssh_manager.run_command(
-            "sh", ["-c", 'cat > "$1"', "sh", script_path], input_text=script
+            "sh", ["-c", write_script, "sh", script_path], input_text=script
         )
 
         cmd = self.scheduler.submit_cmd()
