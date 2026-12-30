@@ -72,6 +72,8 @@ When `$XDG_CONFIG_HOME/crewster/config.toml` exists, it is used as the source in
 Syncs local files to the remote HPC cluster using rsync.
 Always syncs the entire project root (where `crewster.toml` is located, or the `--project-dir` override), except for what `[sync]` excludes, regardless of which subdirectory you run from.
 
+`crewster sync` refuses to push from, or pull into, your home directory or a directory that contains it. A dry run is refused as well.
+
 ```bash
 crewster sync                # sync files
 crewster sync --dry-run      # preview without syncing (-n for short)
@@ -153,13 +155,13 @@ crewster wait 12345678
 
 crewster walks up from the current directory to find `crewster.toml`, similar to how git finds `.git`. This means you can run crewster commands from any subdirectory within your project.
 
-Resolution order: `--config` / `-c` (given after the subcommand, e.g. `crewster sync -c ~/my.toml`) > `$CREWSTER_CONFIG` > walk-up discovery > `./crewster.toml`.
+Resolution order: `--config` / `-c` (given after the subcommand, e.g. `crewster sync -c path/to/my.toml --project-dir path/to/project`) > `$CREWSTER_CONFIG` > walk-up discovery > `./crewster.toml`.
 
 For backward compatibility, the legacy `$HPC_CONFIG` environment variable and a `hpc.toml` filename are still honored as a read-only fallback, with a deprecation warning printed to stderr. This fallback is removed in v1.0. If you keep a legacy `hpc.toml`, add `.crewster` to `[sync] ignore_push` so the run-metadata directory is not pushed to the remote.
 
 The directory containing `crewster.toml` is the **project root**. This affects:
 
-- **`crewster sync`**: always syncs the entire project root to `workdir`, except for what `[sync]` excludes, regardless of CWD
+- **`crewster sync`**: always syncs the entire project root to `workdir`, except for what `[sync]` excludes, regardless of CWD. It [refuses your home directory](#crewster-sync)
 - **`crewster exec` / `crewster submit`**: set the command's / job's `cd` to `workdir` + (CWD relative to project root)
 - **`.crewster/runs/`**: run metadata is always stored at the project root
 

@@ -178,6 +178,26 @@ def _expand_user_path(path: Path, label: str) -> Path:
         _exit_error(f"Cannot expand user in {label}: {path}")
 
 
+def _reaches_home(directory: Path) -> bool:
+    """Whether the home directory is ``directory`` itself, or is found below it
+    by following the last parts of the home directory's own path.
+
+    Comparing path text would miss a directory that ``Path.resolve`` leaves
+    under another name, such as other letter case on a case-insensitive file
+    system, or ``/System/Volumes/Data`` for ``/`` on macOS.
+    """
+    home = Path.home().resolve()
+
+    def is_home(path: Path) -> bool:
+        try:
+            return path.samefile(home)
+        except OSError:  # such as a pull destination that does not exist yet
+            return False
+
+    parts = home.parts[1:]
+    return any(is_home(directory.joinpath(*parts[i:])) for i in range(len(parts) + 1))
+
+
 # Reading a config file raises one of these when the file cannot be opened, is
 # not UTF-8, or is not valid TOML.
 _CONFIG_READ_ERRORS = (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError)
@@ -413,15 +433,37 @@ def sync(
     if push and pull:
         _exit_error("Error: cannot use --push and --pull together")
 
+    # Default: bidirectional (push then pull)
+    do_push = not pull
+    do_pull = not push
+
+    pull_dir = None
+    if do_pull and hpc_config.sync.pull_dir:
+        pull_dir = _expand_user_path(
+            Path(hpc_config.sync.pull_dir), "sync.pull_dir"
+        ).resolve()
+
+    # Both checks come before the push, so that a refused pull does not leave
+    # half of a two-way sync done.
+    if (do_push or pull_dir is None) and _reaches_home(project_root):
+        origin = (
+            "it holds the config file" if project_dir is None else "of --project-dir"
+        )
+        _exit_error(
+            f"Error: refusing to sync {project_root}: it is or contains your home "
+            f"directory. It is the project root because {origin}."
+        )
+    if pull_dir is not None and _reaches_home(pull_dir):
+        _exit_error(
+            f"Error: refusing to pull into {pull_dir}: it is or contains your home "
+            "directory. It is the pull destination because of sync.pull_dir."
+        )
+
     ssh = SSHManager(host=hpc_config.cluster.host)
     sync_manager = SyncManager(ssh_manager=ssh, config=hpc_config)
     _workdir_or_exit(hpc_config, lambda: sync_manager.workdir)
     local_path = project_root
     use_checksum = hpc_config.sync.compare == "checksum"
-
-    # Default: bidirectional (push then pull)
-    do_push = not pull
-    do_pull = not push
 
     remote_exists = sync_manager.remote_dir_exists()
 
@@ -446,11 +488,7 @@ def sync(
             )
         )
     if do_pull:
-        pull_dir = None
-        if hpc_config.sync.pull_dir:
-            pull_dir = _expand_user_path(
-                Path(hpc_config.sync.pull_dir), "sync.pull_dir"
-            ).resolve()
+        if pull_dir is not None:
             if not dry_run:
                 pull_dir.mkdir(parents=True, exist_ok=True)
             print(f"==> Pull (remote → {pull_dir})")
