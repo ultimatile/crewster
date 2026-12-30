@@ -187,12 +187,15 @@ def _reaches_home(directory: Path) -> bool:
     system, or ``/System/Volumes/Data/Users`` for ``/Users`` on macOS.
     """
     home = Path.home().resolve()
+    directory = directory.resolve()
 
     def is_home(path: Path) -> bool:
         try:
-            return path.samefile(home)
+            same = path.samefile(home)
         except OSError:  # such as a pull destination that does not exist yet
             return False
+        # rsync does not follow a symlink that it finds below ``directory``.
+        return same and path.resolve() == path
 
     parts = home.parts[1:]
     return any(is_home(directory.joinpath(*parts[i:])) for i in range(len(parts) + 1))

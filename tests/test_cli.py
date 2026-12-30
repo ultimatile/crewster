@@ -1707,6 +1707,8 @@ def test_reaches_home_only_from_home_and_its_ancestors(temp_dir, home, monkeypat
         directory.mkdir()
     # A file where a part of the home path would continue the search.
     (sibling / "users").write_text("")
+    # rsync copies this as a link, without the files of the home directory.
+    (sibling / home.name).symlink_to(home)
     for directory in (sibling, below, temp_dir / "missing"):
         assert not cli._reaches_home(directory)
 
