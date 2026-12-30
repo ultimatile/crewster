@@ -1,5 +1,7 @@
 """Sync manager tests"""
 
+import tempfile
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -15,7 +17,7 @@ from crewster.sync import SyncManager, SyncResult
 def mock_ssh_manager():
     mock = MagicMock(spec=SSHManager)
     mock.use_control_master = True
-    mock._control_path = "/tmp/crewster_ssh_myhpc_99999"
+    mock._control_path = "/tmp/crewster_abcd1234/ssh"
     return mock
 
 
@@ -97,7 +99,7 @@ class TestBuildRsyncControlMaster:
         self, mock_ssh_manager, sample_config, temp_dir
     ):
         mock_ssh_manager.use_control_master = True
-        mock_ssh_manager._control_path = "/tmp/crewster_ssh_myhpc_12345"
+        mock_ssh_manager._control_path = "/tmp/crewster_efgh5678/ssh"
         manager = SyncManager(ssh_manager=mock_ssh_manager, config=sample_config)
         with patch("subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
@@ -106,7 +108,7 @@ class TestBuildRsyncControlMaster:
             e_index = call_args.index("-e")
             ssh_opts = call_args[e_index + 1]
             assert "ControlMaster=auto" in ssh_opts
-            assert "ControlPath=/tmp/crewster_ssh_myhpc_12345" in ssh_opts
+            assert "ControlPath=/tmp/crewster_efgh5678/ssh" in ssh_opts
             assert "ControlPersist=10m" in ssh_opts
 
     def test_rsync_excludes_control_master_when_disabled(
@@ -122,6 +124,25 @@ class TestBuildRsyncControlMaster:
             ssh_opts = call_args[e_index + 1]
             assert "ControlMaster" not in ssh_opts
             assert ssh_opts == "ssh -o LogLevel=ERROR"
+
+    def test_rsync_and_ssh_share_one_connection(
+        self, sample_config: HpcConfig, temp_dir: Path
+    ) -> None:
+        ssh = SSHManager(host="myhpc")
+        manager = SyncManager(ssh_manager=ssh, config=sample_config)
+        rsync_args = " ".join(manager._build_rsync_command(temp_dir, dry_run=True))
+        shared = set(rsync_args.split()) & set(ssh._build_ssh_command("true"))
+        assert any(arg.startswith("ControlPath=/") for arg in shared)
+
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_rsync_creates_control_directory_only_for_connection_sharing(
+        self, enabled: bool, sample_config: HpcConfig, temp_dir: Path
+    ) -> None:
+        ssh = SSHManager(host="myhpc", use_control_master=enabled)
+        manager = SyncManager(ssh_manager=ssh, config=sample_config)
+        with patch("tempfile.mkdtemp", wraps=tempfile.mkdtemp) as mkdtemp:
+            manager._build_rsync_command(temp_dir, dry_run=True)
+        assert mkdtemp.called is enabled
 
 
 class TestRemoteDir:

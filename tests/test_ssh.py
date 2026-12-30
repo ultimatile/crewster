@@ -1,6 +1,14 @@
 """SSH manager tests"""
 
+import gc
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import time
 from collections.abc import Callable
+from pathlib import Path
 from unittest.mock import MagicMock, _Call, patch
 
 import pytest
@@ -259,6 +267,122 @@ class TestSSHManagerControlMaster:
         args_str = " ".join(recorded.args[0])
         assert "ControlMaster" in args_str
         assert "ControlPath" in args_str
+
+
+def _control_path(manager: SSHManager) -> Path:
+    """Return the ControlPath of the next ssh command of ``manager``. The
+    directory it lies in lives only as long as ``manager``."""
+    prefix = "ControlPath="
+    [option] = [
+        arg for arg in manager._build_ssh_command("true") if arg.startswith(prefix)
+    ]
+    return Path(option.removeprefix(prefix))
+
+
+class TestSSHManagerControlDirectory:
+    def test_directory_is_open_only_to_the_user(self) -> None:
+        manager = SSHManager(host="myhpc")
+        info = _control_path(manager).parent.lstat()
+        assert stat.S_ISDIR(info.st_mode)
+        assert stat.S_IMODE(info.st_mode) == 0o700
+        assert info.st_uid == os.geteuid()
+
+    def test_path_is_kept_within_a_manager_only(self) -> None:
+        manager, other = SSHManager(host="myhpc"), SSHManager(host="myhpc")
+        assert _control_path(manager) == _control_path(manager)
+        assert _control_path(manager) != _control_path(other)
+
+    def test_path_length_does_not_depend_on_the_host(self) -> None:
+        short, long = SSHManager(host="h"), SSHManager(host="h" * 200)
+        assert len(str(_control_path(short))) == len(str(_control_path(long)))
+
+    def test_path_does_not_depend_on_the_default_temporary_directory(
+        self, monkeypatch: pytest.MonkeyPatch, temp_dir: Path
+    ) -> None:
+        monkeypatch.setattr(tempfile, "tempdir", str(temp_dir))
+        manager = SSHManager(host="myhpc")
+        assert not _control_path(manager).is_relative_to(temp_dir)
+
+    def test_directory_is_removed_with_the_manager(self) -> None:
+        manager = SSHManager(host="myhpc")
+        path = _control_path(manager)
+        path.touch()  # stands in for the socket of a connection still open
+        del manager
+        gc.collect()
+        assert not path.parent.exists()
+
+    @pytest.mark.parametrize("exit_code", [0, 3])
+    def test_directory_is_removed_when_the_process_exits(self, exit_code: int) -> None:
+        # Reading ``_control_path`` creates the directory.
+        script = (
+            "import sys; from crewster.ssh import SSHManager; "
+            "manager = SSHManager('myhpc'); print(manager._control_path); "
+            f"sys.exit({exit_code})"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, check=False
+        )
+        assert proc.returncode == exit_code, proc.stderr
+        assert not Path(proc.stdout.strip()).parent.exists()
+
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_directory_is_created_only_for_connection_sharing(
+        self, enabled: bool
+    ) -> None:
+        manager = SSHManager(host="myhpc", use_control_master=enabled)
+        with patch("tempfile.mkdtemp", wraps=tempfile.mkdtemp) as mkdtemp:
+            manager._build_ssh_command("true")
+        assert mkdtemp.called is enabled
+
+    def test_each_command_refreshes_the_directory(self) -> None:
+        manager = SSHManager(host="myhpc")
+        directory = _control_path(manager).parent
+        os.utime(directory, (0, 0))
+        before = time.time()
+        _control_path(manager)
+        assert directory.stat().st_mtime >= before - 1
+
+    def test_refresh_does_not_follow_a_symlink(self, temp_dir: Path) -> None:
+        manager = SSHManager(host="myhpc")
+        manager._control_dir = str(temp_dir / "link")
+        target = temp_dir / "target"
+        target.mkdir()
+        os.utime(target, (0, 0))
+        Path(manager._control_dir).symlink_to(target)
+        _control_path(manager)
+        assert target.stat().st_mtime == 0
+
+    def test_missing_directory_is_replaced_under_a_new_name(self) -> None:
+        manager = SSHManager(host="myhpc")
+        missing = _control_path(manager).parent
+        missing.rmdir()
+        replacement = _control_path(manager).parent
+        assert replacement != missing
+        assert replacement.is_dir()
+        assert _control_path(manager).parent == replacement
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root may use any directory")
+    def test_directory_of_another_user_is_an_error(self) -> None:
+        manager = SSHManager(host="myhpc")
+        # Set directly, not through ``mkdtemp``: the manager removes what
+        # ``mkdtemp`` returns.
+        manager._control_dir = os.path.realpath("/tmp")
+        with pytest.raises(PermissionError):
+            _control_path(manager)
+
+    @pytest.mark.parametrize("error", [PermissionError, FileNotFoundError])
+    def test_failed_creation_is_reported_like_a_failed_start(
+        self, error: type[OSError]
+    ) -> None:
+        manager = SSHManager(host="myhpc")
+        with (
+            patch("tempfile.mkdtemp", side_effect=error("/tmp")),
+            patch("subprocess.run") as mock_run,
+        ):
+            assert manager.test_connection() is False
+            with pytest.raises(error):
+                manager.run_command("true")
+        mock_run.assert_not_called()
 
 
 class TestSSHManagerRunStreaming:

@@ -3,12 +3,18 @@
 import os
 import re
 import shlex
+import shutil
 import subprocess
+import tempfile
+import time
+import weakref
 from dataclasses import dataclass
+from functools import cached_property
 
-# What ``subprocess.run`` raises when it cannot return a result: OSError when
-# the command cannot be started, ValueError when an argument holds a NUL byte or
-# the captured output cannot be decoded (UnicodeDecodeError is a ValueError).
+# What running a local command raises when it cannot return a result: OSError
+# when the command cannot be started or ``SSHManager`` cannot use its control
+# directory, ValueError when an argument holds a NUL byte or the captured output
+# cannot be decoded (UnicodeDecodeError is a ValueError).
 COMMAND_ERRORS = (OSError, ValueError)
 
 
@@ -63,7 +69,40 @@ class SSHManager:
         self.host = host
         self.user = user
         self.use_control_master = use_control_master
-        self._control_path = f"/tmp/crewster_ssh_{host}_{os.getpid()}"
+
+    @cached_property
+    def _control_dir(self) -> str:
+        """Directory for this manager's control socket, open only to the user.
+
+        It is created on first use, and removed when the manager is discarded
+        or the interpreter exits. A signal that kills the process leaves it
+        behind.
+        """
+        # Not the default temporary directory: its path can be long, and the
+        # path of a Unix socket is limited to about 100 bytes.
+        directory = tempfile.mkdtemp(prefix="crewster_", dir="/tmp")
+        weakref.finalize(self, shutil.rmtree, directory, ignore_errors=True)
+        return directory
+
+    @property
+    def _control_path(self) -> str:
+        """Path of the control socket. Read it anew for each command.
+
+        A directory that is gone is replaced by one with a new name. Raises
+        OSError when the directory cannot be created or belongs to another
+        user. Root may use any user's directory.
+        """
+        # Temporary-file cleaners delete empty directories that have not changed
+        # for days, which can happen while ``wait`` cannot reach the host. The
+        # explicit times matter: only the owner and root may set them, while
+        # anyone with write access may set the current time.
+        now = time.time()
+        directory = self._control_dir
+        try:
+            os.utime(directory, (now, now), follow_symlinks=False)
+        except FileNotFoundError:
+            del self._control_dir  # the next read creates a new one
+        return f"{self._control_dir}/ssh"
 
     def _validate_target_component(self, label: str, value: str) -> None:
         """Reject values that could be treated as ssh options"""
