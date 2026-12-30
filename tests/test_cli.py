@@ -1659,12 +1659,12 @@ def test_sync_refuses_ancestor_of_home(cli_runner, temp_dir, home):
         )
 
 
-@pytest.mark.parametrize("args", [["-c", "~/crewster.toml"], []], ids=["-c", "walk-up"])
+@pytest.mark.parametrize(
+    "args", [["-c", "~/crewster.toml"], []], ids=["-c", "discovered"]
+)
 def test_sync_refuses_config_file_in_home(cli_runner, home, monkeypatch, args):
     _write_config(home)
-    below = home / "work"
-    below.mkdir()
-    monkeypatch.chdir(below)
+    monkeypatch.chdir(home)
     _assert_sync_stops_before_remote(
         cli_runner, args, _refused_root(home, "it holds the config file")
     )
