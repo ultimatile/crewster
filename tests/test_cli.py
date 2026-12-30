@@ -1475,6 +1475,14 @@ def _sync_rsync_args(cli_runner, args):
     return result, call_args
 
 
+def _assert_sync_stops_before_remote(cli_runner, args: list[str], message: str) -> None:
+    """``sync`` with ``args`` exits 1 with ``message`` on stderr, and runs neither
+    ssh nor rsync."""
+    result, call_args = _sync_rsync_args(cli_runner, ["sync", *args])
+    assert_error(result, message)
+    assert call_args == []
+
+
 def test_sync_project_dir_overrides_local_root(cli_runner, temp_dir, monkeypatch):
     """--project-dir makes sync use the override as the rsync local root,
     not the config file's parent directory"""
@@ -1507,19 +1515,11 @@ def test_project_dir_invalid_path_errors(
     """A --project-dir path that is missing or not a directory exits 1"""
     config, project = _project_dir_layout(temp_dir)
     monkeypatch.chdir(project)
-    result, call_args = _sync_rsync_args(
+    _assert_sync_stops_before_remote(
         cli_runner,
-        [
-            "sync",
-            "--config",
-            str(config),
-            "--project-dir",
-            str(make_bad_path(temp_dir)),
-        ],
+        ["--config", str(config), "--project-dir", str(make_bad_path(temp_dir))],
+        "Project directory not found or not a directory",
     )
-    assert_error(result, "Project directory not found or not a directory")
-    # Validation must fire before any remote command is attempted.
-    assert call_args == []
 
 
 def test_project_dir_requires_explicit_config(cli_runner, temp_dir, monkeypatch):
@@ -1529,12 +1529,11 @@ def test_project_dir_requires_explicit_config(cli_runner, temp_dir, monkeypatch)
     # A stray config above CWD that walk-up discovery would latch onto.
     (temp_dir / "crewster.toml").write_text(config.read_text())
     monkeypatch.chdir(project)
-    result, call_args = _sync_rsync_args(
-        cli_runner, ["sync", "--project-dir", str(project)]
+    _assert_sync_stops_before_remote(
+        cli_runner,
+        ["--project-dir", str(project)],
+        "--project-dir requires an explicit config",
     )
-    assert_error(result, "--project-dir requires an explicit config")
-    # The guard must reject before any remote command is attempted.
-    assert call_args == []
 
 
 @pytest.mark.parametrize("env_var", ["CREWSTER_CONFIG", "HPC_CONFIG"])
@@ -1570,19 +1569,16 @@ def test_project_dir_unknown_user_tilde_errors(cli_runner, temp_dir, monkeypatch
     surfacing Path.expanduser's RuntimeError as a traceback"""
     config, project = _project_dir_layout(temp_dir)
     monkeypatch.chdir(project)
-    result, call_args = _sync_rsync_args(
+    _assert_sync_stops_before_remote(
         cli_runner,
         [
-            "sync",
             "--config",
             str(config),
             "--project-dir",
             "~no_such_user_crewster_test/proj",
         ],
+        "Cannot expand user in --project-dir",
     )
-    assert_error(result, "Cannot expand user in --project-dir")
-    # Validation must fire before any remote command is attempted.
-    assert call_args == []
 
 
 def test_project_dir_expands_tilde(cli_runner, temp_dir, monkeypatch):
@@ -1596,6 +1592,184 @@ def test_project_dir_expands_tilde(cli_runner, temp_dir, monkeypatch):
     )
     assert result.exit_code == 0
     assert any(str(project.resolve()) in str(a) for a in call_args)
+
+
+@pytest.fixture
+def home(temp_dir, monkeypatch) -> Path:
+    """An empty home directory, two levels below ``temp_dir``."""
+    path = temp_dir.resolve() / "users" / "me"
+    path.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(path))
+    return path
+
+
+def _enter_project(monkeypatch, project: Path, pull_dir: str) -> None:
+    """Make ``project`` the current directory, with a config file that sets
+    ``sync.pull_dir``."""
+    _write_config(project, f'[sync]\npull_dir = "{pull_dir}"\n')
+    monkeypatch.chdir(project)
+
+
+def _refused_root(root: Path, origin: str) -> str:
+    return (
+        f"Error: refusing to sync {root}: it is or contains your home directory. "
+        f"It is the project root because {origin}."
+    )
+
+
+def _refused_pull_dir(pull_dir: Path) -> str:
+    return (
+        f"Error: refusing to pull into {pull_dir}: it is or contains your home "
+        "directory. It is the pull destination because of sync.pull_dir."
+    )
+
+
+@pytest.mark.parametrize("dry_run", [[], ["--dry-run"]], ids=["apply", "dry-run"])
+@pytest.mark.parametrize("direction", [[], ["--push"], ["--pull"]])
+def test_sync_refuses_home_as_project_root(
+    cli_runner, temp_dir, home, direction, dry_run
+):
+    config, _ = _project_dir_layout(temp_dir)
+    _assert_sync_stops_before_remote(
+        cli_runner,
+        ["-c", str(config), "--project-dir", str(home), *direction, *dry_run],
+        _refused_root(home, "of --project-dir"),
+    )
+
+
+def test_sync_refuses_relative_project_dir_at_home(
+    cli_runner, temp_dir, home, monkeypatch
+):
+    config, _ = _project_dir_layout(temp_dir)
+    monkeypatch.chdir(home)
+    _assert_sync_stops_before_remote(
+        cli_runner,
+        ["--push", "-c", str(config), "--project-dir", "."],
+        _refused_root(home, "of --project-dir"),
+    )
+
+
+def test_sync_refuses_ancestor_of_home(cli_runner, temp_dir, home):
+    config, _ = _project_dir_layout(temp_dir)
+    for ancestor in home.parents[:2]:
+        _assert_sync_stops_before_remote(
+            cli_runner,
+            ["-c", str(config), "--project-dir", str(ancestor)],
+            _refused_root(ancestor, "of --project-dir"),
+        )
+
+
+@pytest.mark.parametrize(
+    "args", [["-c", "~/crewster.toml"], []], ids=["-c", "discovered"]
+)
+def test_sync_refuses_config_file_in_home(cli_runner, home, monkeypatch, args):
+    _write_config(home)
+    monkeypatch.chdir(home)
+    _assert_sync_stops_before_remote(
+        cli_runner, args, _refused_root(home, "it holds the config file")
+    )
+
+
+@pytest.mark.parametrize(
+    "rename",
+    [
+        lambda path: path.parent / path.name.upper(),
+        lambda path: Path("/System/Volumes/Data", *path.parts[1:]),
+    ],
+    ids=["letter-case", "macos-data-volume"],
+)
+def test_sync_refuses_home_under_name_resolve_keeps(cli_runner, temp_dir, home, rename):
+    """``Path.resolve`` does not turn these names into the usual one, so only the
+    directory's identity shows that it is, or contains, the home directory"""
+    config, _ = _project_dir_layout(temp_dir)
+    for directory in (home, home.parent):
+        renamed = rename(directory)
+        if not renamed.exists():
+            pytest.skip("this file system has no such second name")
+        assert renamed.resolve() != directory
+        _assert_sync_stops_before_remote(
+            cli_runner,
+            ["-c", str(config), "--project-dir", str(renamed)],
+            _refused_root(renamed, "of --project-dir"),
+        )
+
+
+def test_reaches_home_through_another_name_for_an_ancestor(temp_dir, home):
+    alias = temp_dir / "alias"
+    alias.symlink_to(home.parent)
+    assert cli._reaches_home(alias)
+
+
+def test_reaches_home_only_from_home_and_its_ancestors(temp_dir, home, monkeypatch):
+    sibling = home.parent / "me2"
+    below = home / "users"
+    for directory in (sibling, below):
+        directory.mkdir()
+    # A file where a part of the home path would continue the search.
+    (sibling / "users").write_text("")
+    # rsync copies this as a link, without the files of the home directory.
+    (sibling / home.name).symlink_to(home)
+    for directory in (sibling, below, temp_dir / "missing"):
+        assert not cli._reaches_home(directory)
+
+    monkeypatch.setenv("HOME", "/")
+    assert cli._reaches_home(Path("/"))
+    assert not cli._reaches_home(home)
+
+
+@pytest.mark.parametrize("args", [[], ["--pull"], ["--pull", "--dry-run"]])
+def test_sync_refuses_home_as_pull_dir(cli_runner, temp_dir, home, monkeypatch, args):
+    """A two-way sync does not push first"""
+    project = temp_dir / "project"
+    project.mkdir()
+    _enter_project(monkeypatch, project, pull_dir="~")
+    _assert_sync_stops_before_remote(cli_runner, args, _refused_pull_dir(home))
+
+
+def test_sync_pull_dir_with_unknown_user_stops_before_push(
+    cli_runner, temp_dir, monkeypatch
+):
+    _enter_project(monkeypatch, temp_dir, pull_dir="~no_such_user_crewster_test/x")
+    _assert_sync_stops_before_remote(
+        cli_runner, [], "Cannot expand user in sync.pull_dir"
+    )
+
+
+@pytest.mark.parametrize("pull_dir", ["~", "~no_such_user_crewster_test/x"])
+def test_sync_push_ignores_pull_dir(cli_runner, temp_dir, home, monkeypatch, pull_dir):
+    project = home / "project"
+    project.mkdir()
+    _enter_project(monkeypatch, project, pull_dir=pull_dir)
+    result, call_args = _sync_rsync_args(cli_runner, ["sync", "--push"])
+    assert result.exit_code == 0
+    assert f"{project}/" in call_args
+
+
+@pytest.mark.parametrize("dry_run", [[], ["--dry-run"]], ids=["apply", "dry-run"])
+def test_sync_pull_from_home_root_into_new_pull_dir(
+    cli_runner, temp_dir, home, monkeypatch, dry_run
+):
+    """Such a pull neither reads nor writes the project root, so it goes on; the
+    destination does not exist yet"""
+    pull_dir = temp_dir.resolve() / "results"
+    _enter_project(monkeypatch, home, pull_dir=str(pull_dir))
+    result, call_args = _sync_rsync_args(cli_runner, ["sync", "--pull", *dry_run])
+    assert result.exit_code == 0
+    assert call_args[-1] == f"{pull_dir}/"
+    assert f"{home}/" not in call_args
+    assert pull_dir.exists() == (not dry_run)
+
+
+def test_sync_home_root_is_refused_with_separate_pull_dir(
+    cli_runner, temp_dir, home, monkeypatch
+):
+    """The push of a two-way sync still reads the project root"""
+    pull_dir = temp_dir / "results"
+    _enter_project(monkeypatch, home, pull_dir=str(pull_dir))
+    _assert_sync_stops_before_remote(
+        cli_runner, [], _refused_root(home, "it holds the config file")
+    )
+    assert not pull_dir.exists()
 
 
 def _submit_with_project_dir(cli_runner, config, project):
